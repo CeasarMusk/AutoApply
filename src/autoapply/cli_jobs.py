@@ -327,6 +327,7 @@ def search(
 def _row(j: Job, new: bool = False) -> dict:
     return dict(id=j.id, match=j.match_score, company=j.company, title=j.title, location=j.location,
                 remote=j.remote, posted=j.posted_at, status=j.status, skills=j.matched_skills, new=new,
+                applied=j.status == "applied",
                 source=j.source, also=[])
 
 
@@ -343,6 +344,7 @@ def arrange(rows: list[dict], per_company: int = 3) -> list[dict]:
                 g["location"] = f"{g['location']} | {r['location']}" if g["location"] else r["location"]
             g["remote"] = g["remote"] or r["remote"]
             g["new"] = g["new"] or r["new"]
+            g["applied"] = g.get("applied") or r.get("applied")
         else:
             grouped[key] = dict(r, also=[])
     first, rest, counts = [], [], {}
@@ -370,11 +372,16 @@ def _table(rows: list[dict], title: str, show_status: bool = False, show_skills:
         loc = loc if len(loc) <= 60 else loc[:57] + "…"
         loc_text = Text.assemble(("● ", "green"), loc) if r["remote"] else Text(loc)
         company = r["company"] + (" (via Remote OK)" if r["source"] == "remoteok" else "")
-        title = Text(r["title"])
+        applied = r.get("applied")
+        title = Text()
+        if applied:
+            title.append(" ✓ APPLIED ", style="bold reverse cyan")
+            title.append(" ")
+        title.append(r["title"])
         if r.get("also"):
             n = len(r["also"])
             title.append(f" (+{n} more location{'s' if n > 1 else ''})", style="dim")
-        if r.get("new"):
+        if r.get("new") and not applied:
             title.append(" new", style="bold green")
         site, full = sites.describe(r["source"])
         if not full and r["source"] != "remoteok":
@@ -384,7 +391,7 @@ def _table(rows: list[dict], title: str, show_status: bool = False, show_skills:
             cells.append(Text(r["skills"] or ""))
         if show_status:
             cells.append(Text(r["status"], style=STATUS_STYLE.get(r["status"], "")))
-        t.add_row(*cells)
+        t.add_row(*cells, style="dim" if applied else None)
     return t
 
 
