@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 
-from .base import RawJob, get_json, html_to_text, looks_remote, parse_dt, pretty_slug
+from .base import RawJob, get_json, html_to_text, is_remote, normalize_workplace, parse_dt, pretty_slug
 
 NAME = "ashby"
 BASE = "https://api.ashbyhq.com/posting-api/job-board"
@@ -18,7 +18,7 @@ def fetch(http: httpx.Client, slug: str, query: tuple[str, ...] = ()) -> list[Ra
             continue
         loc = j.get("location")
         secondary = [s.get("location") for s in j.get("secondaryLocations") or [] if s.get("location")]
-        workplace = (j.get("workplaceType") or "").lower() or None
+        workplace = normalize_workplace(j.get("workplaceType"))
         comp = j.get("compensation") or {}
         jobs.append(
             RawJob(
@@ -31,7 +31,7 @@ def fetch(http: httpx.Client, slug: str, query: tuple[str, ...] = ()) -> list[Ra
                 apply_url=j.get("applyUrl"),
                 location=loc,
                 locations=secondary,
-                remote=bool(j.get("isRemote")) or workplace == "remote" or looks_remote(loc, *secondary),
+                remote=is_remote(j.get("isRemote"), workplace, loc, *secondary),
                 workplace=workplace,
                 department=j.get("department") or j.get("team"),
                 employment_type=j.get("employmentType"),

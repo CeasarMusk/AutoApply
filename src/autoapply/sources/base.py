@@ -228,8 +228,33 @@ def parse_dt(value) -> datetime | None:
         return None
 
 
+_NOT_REMOTE = re.compile(r"\b(?:non|not|no)[\s-]+remote\b", re.I)
+
+
 def looks_remote(*texts: str | None) -> bool:
-    return any(t and re.search(r"\bremote\b|\banywhere\b", t, re.I) for t in texts)
+    """Does any location text offer remote work? ('US - Remote' yes, 'Non-Remote' no)"""
+    return any(t and re.search(r"\bremote\b|\banywhere\b", _NOT_REMOTE.sub(" ", t), re.I) for t in texts)
+
+
+def normalize_workplace(value: object) -> str | None:
+    """ATS workplace labels → remote / hybrid / onsite (None when absent or unknown)."""
+    v = re.sub(r"[^a-z]", "", str(value or "").lower().replace("ora_", ""))
+    if v in ("remote", "fullyremote", "telecommute"):
+        return "remote"
+    if v == "hybrid":
+        return "hybrid"
+    if v in ("onsite", "inoffice", "office", "inperson"):
+        return "onsite"
+    return None
+
+
+def is_remote(flag: object, workplace: str | None, *locations: str | None) -> bool:
+    """One rule for every source. A remote workplace label or a location that says "Remote" counts.
+    A broad remote flag (Ashby isRemote, BambooHR isRemote, Workable telecommuting) counts only when
+    the ATS doesn't also label the job hybrid / onsite: Ashby, for one, flags hybrid jobs isRemote."""
+    if workplace == "remote" or looks_remote(*locations):
+        return True
+    return bool(flag) and workplace not in ("hybrid", "onsite")
 
 
 def pretty_slug(slug: str) -> str:

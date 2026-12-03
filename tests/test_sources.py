@@ -46,6 +46,13 @@ ASHBY = {"jobs": [
     {"id": "hidden", "title": "Unlisted", "isListed": False, "jobUrl": "x"},
 ]}
 
+ASHBY_HYBRID = {"jobs": [
+    {"id": "h1", "title": "Software Engineer", "location": "Denver, Colorado", "isRemote": True,
+     "workplaceType": "Hybrid", "jobUrl": "https://jobs.ashbyhq.com/acme/h1"},
+    {"id": "r1", "title": "Software Engineer", "location": "Denver, Colorado", "isRemote": True,
+     "jobUrl": "https://jobs.ashbyhq.com/acme/r1"},
+]}
+
 
 def mock_http(routes: dict[str, tuple[int, object]]) -> httpx.Client:
     def handler(request: httpx.Request) -> httpx.Response:
@@ -84,6 +91,14 @@ def test_ashby():
     assert j.title == "Software Engineer, Security" and j.remote
     assert j.salary == "$211.4K - $290.6K"
     assert "Remote (US)" in j.all_locations_text()
+
+
+def test_ashby_hybrid_is_not_remote():
+    # Ashby flags hybrid jobs isRemote; a hybrid job with no remote location isn't remote.
+    http = mock_http({"https://api.ashbyhq.com/posting-api/job-board/acme": (200, ASHBY_HYBRID)})
+    hybrid, unknown = ashby.fetch(http, "acme")
+    assert not hybrid.remote and hybrid.workplace == "hybrid"
+    assert unknown.remote  # no workplaceType: trust isRemote
 
 
 def test_not_found_and_lever_ok_false():
@@ -200,3 +215,26 @@ def test_fetch_all_prefers_boards_and_falls_back_to_feed(monkeypatch):
     assert ("ashby", "benchling") in by_board  # feed listing stands in for the failed board
     assert report.errors == {}
     assert set(report.fetched_keys) == {("greenhouse", "scoutai"), ("workday", "simplify"), ("greenhouse", "agency")}
+
+
+def test_greenhouse_office_bucket_is_not_remote():
+    # Real case: an "In-Office" Cloudflare job filed under an office called "Remote India".
+    data = {"jobs": [
+        {"id": 1, "title": "SWE", "location": {"name": "In-Office"}, "offices": [{"name": "Remote India"}]},
+        {"id": 2, "title": "SWE", "location": {"name": "Seattle, WA - Remote"}, "offices": [{"name": "US"}]},
+        {"id": 3, "title": "SWE", "location": None, "offices": [{"name": "Remote - US"}]},
+    ]}
+    http = mock_http({"https://boards-api.greenhouse.io/v1/boards/acme/jobs": (200, data)})
+    assert [j.remote for j in greenhouse.fetch(http, "acme")] == [False, True, True]
+
+
+def test_remote_rules():
+    from autoapply.sources.base import is_remote, looks_remote, normalize_workplace
+
+    assert looks_remote("US - Remote") and looks_remote("Anywhere")
+    assert not looks_remote("Non-Remote, Austin TX") and not looks_remote("Not remote") and not looks_remote("Remoteville")
+    assert [normalize_workplace(x) for x in ("OnSite", "ORA_ON_SITE", "on_site", "Hybrid", "ORA_REMOTE", "", None)] == \
+        ["onsite", "onsite", "onsite", "hybrid", "remote", None, None]
+    assert not is_remote(True, "hybrid", "Denver, Colorado")  # Ashby/Blissway
+    assert is_remote(True, "hybrid", "New York, NY", "Remote (US)")  # a real remote location still counts
+    assert is_remote(True, None, "Denver") and not is_remote(False, "onsite", "Denver")

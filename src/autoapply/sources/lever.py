@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 
-from .base import RawJob, get_json, html_to_text, looks_remote, parse_dt, pretty_slug
+from .base import RawJob, get_json, html_to_text, is_remote, normalize_workplace, parse_dt, pretty_slug
 
 NAME = "lever"
 BASE = "https://api.lever.co/v0/postings"
@@ -27,7 +27,7 @@ def fetch(http: httpx.Client, slug: str, query: tuple[str, ...] = ()) -> list[Ra
         cats = j.get("categories") or {}
         loc = cats.get("location")
         all_locs = cats.get("allLocations") or []
-        workplace = (j.get("workplaceType") or "").lower() or None
+        workplace = normalize_workplace(j.get("workplaceType"))
         salary = None
         rng = j.get("salaryRange") or {}
         if rng.get("min") and rng.get("max"):
@@ -43,7 +43,7 @@ def fetch(http: httpx.Client, slug: str, query: tuple[str, ...] = ()) -> list[Ra
                 apply_url=j.get("applyUrl"),
                 location=loc,
                 locations=[l for l in all_locs if l != loc],
-                remote=workplace == "remote" or looks_remote(loc, *all_locs),
+                remote=is_remote(False, workplace, loc, *all_locs),
                 workplace=workplace,
                 department=cats.get("team"),
                 employment_type=cats.get("commitment"),

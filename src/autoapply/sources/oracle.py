@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import httpx
 
-from .base import Listing, RawJob, SourceError, get_json, html_to_text, looks_remote, parse_dt
+from .base import Listing, RawJob, SourceError, get_json, html_to_text, is_remote, normalize_workplace, parse_dt
 
 NAME = "oracle"
 LIMIT = 100
@@ -54,11 +54,11 @@ def fetch(http: httpx.Client, slug: str, query: tuple[str, ...] = ()) -> list[Ra
                     continue
                 seen.add(rid)
                 loc = j.get("PrimaryLocation")
-                workplace = (j.get("WorkplaceTypeCode") or "").replace("ORA_", "").lower() or None
+                workplace = normalize_workplace(j.get("WorkplaceTypeCode"))
                 out.append(RawJob(
                     source=NAME, company_slug=slug, external_id=rid, company=host.split(".")[0],
                     title=(j.get("Title") or "").strip(), url=f"{board_url(slug)}/job/{rid}",
-                    location=loc, remote=workplace == "remote" or looks_remote(loc), workplace=workplace,
+                    location=loc, remote=is_remote(False, workplace, loc), workplace=workplace,
                     description=html_to_text(j.get("ShortDescriptionStr")),
                     posted_at=parse_dt(j.get("PostedDate")),
                 ))

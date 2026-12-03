@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 
-from .base import RawJob, SourceError, get_json, html_to_text, looks_remote
+from .base import RawJob, SourceError, get_json, html_to_text, is_remote
 
 NAME = "bamboohr"
 
@@ -30,11 +30,12 @@ def fetch(http: httpx.Client, slug: str, query: tuple[str, ...] = ()) -> list[Ra
             continue
         loc_d = j.get("location") or {}
         loc = ", ".join(str(loc_d[k]) for k in ("city", "state") if loc_d.get(k)) or None
-        remote = bool(j.get("isRemote")) or str(j.get("locationType")) == "1" or looks_remote(loc)
+        workplace = {"0": "onsite", "1": "remote", "2": "hybrid"}.get(str(j.get("locationType")))
+        remote = is_remote(j.get("isRemote"), workplace, loc)
         jobs.append(RawJob(
             source=NAME, company_slug=slug, external_id=jid, company=slug,
             title=(j.get("jobOpeningName") or "").strip(), url=f"{board_url(slug)}{jid}",
-            location=loc, remote=remote, department=j.get("departmentLabel"),
+            location=loc, remote=remote, workplace=workplace, department=j.get("departmentLabel"),
             employment_type=j.get("employmentStatusLabel"),
         ))
     return jobs

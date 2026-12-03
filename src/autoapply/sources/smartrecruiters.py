@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 
-from .base import Listing, NotFound, RawJob, get_json, html_to_text, looks_remote, parse_dt
+from .base import Listing, NotFound, RawJob, get_json, html_to_text, is_remote, parse_dt
 
 NAME = "smartrecruiters"
 BASE = "https://api.smartrecruiters.com/v1/companies"
@@ -26,12 +26,12 @@ def _location(loc: dict) -> str | None:
 def _job(slug: str, j: dict) -> RawJob:
     loc = j.get("location") or {}
     where = _location(loc)
-    workplace = "remote" if loc.get("remote") else "hybrid" if loc.get("hybrid") else None
+    workplace = "hybrid" if loc.get("hybrid") else "remote" if loc.get("remote") else None
     return RawJob(
         source=NAME, company_slug=slug, external_id=str(j["id"]),
         company=(j.get("company") or {}).get("name") or slug,
         title=(j.get("name") or "").strip(), url=f"{board_url(slug)}/{j['id']}",
-        location=where, remote=bool(loc.get("remote")) or looks_remote(where), workplace=workplace,
+        location=where, remote=is_remote(loc.get("remote"), workplace, where), workplace=workplace,
         department=(j.get("department") or {}).get("label") or (j.get("function") or {}).get("label"),
         employment_type=(j.get("typeOfEmployment") or {}).get("label"),
         posted_at=parse_dt(j.get("releasedDate")),

@@ -28,7 +28,9 @@ def fetch(http: httpx.Client, slug: str, query: tuple[str, ...] = ()) -> list[Ra
                 apply_url=j.get("absolute_url"),
                 # Office names are often broad regions ("US"); only use them when there's no location.
                 location=loc or (", ".join(offices) or None),
-                remote=looks_remote(loc, *offices),
+                # Offices are internal buckets ("Remote India" on an in-office job), so they only
+                # decide remote when the job has no posted location.
+                remote=looks_remote(loc) if loc else looks_remote(*offices),
                 department=depts[0] if depts else None,
                 description=html_to_text(j.get("content"), escaped=True),
                 posted_at=parse_dt(j.get("first_published") or j.get("updated_at")),
