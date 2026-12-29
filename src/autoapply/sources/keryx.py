@@ -12,7 +12,7 @@ How AutoApply uses it, from cheapest to freshest:
    from GitHub with a conditional request (unchanged data costs nothing) into ``~/.autoapply/keryx``.
 3. With ``keryx_live`` on, a search also asks the companies' own job boards directly for the boards
    that matched, so listings aren't up to 15 minutes + sync interval stale. Those calls are capped
-   (``keryx_live_max_boards``), cached (``board_cache_minutes``) and rate-limited per host.
+   (``keryx_live_max_boards``), cached (``search_cache_minutes``) and rate-limited per host.
 """
 
 from __future__ import annotations

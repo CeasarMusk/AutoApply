@@ -52,6 +52,7 @@ TIPS = [
     "`answers setup` answers the usual work-authorization and EEO questions once, up front.",
     "`search --last` repeats your last search without the menu.",
     "`use 12` selects job 12, then `info`, `open`, `save` act on it.",
+    "In the `search` and `jobs` tables, Space checks several jobs and `a` queues them all; `?` lists every key.",
     "`jobs --status saved` shows your shortlist.",
     "`profile` shows what AutoApply thinks you're looking for, based on your resume.",
     "Press Tab to complete commands, and ↑ to search your command history.",
@@ -69,7 +70,7 @@ OPTIONS: dict[str, tuple[str, str, str]] = {
     "KERYX_LIVE": ("keryx_live", "bool", "Also check the boards behind Keryx matches live (fresher, more requests)"),
     "KERYX_MAX": ("keryx_live_max_boards", "int", "Most boards checked live per search"),
     "KERYX_SYNC": ("keryx_sync_hours", "float", "Re-download the Keryx list when older than this many hours (0: manual)"),
-    "CACHE": ("board_cache_minutes", "float", "Reuse a board's listing fetched within this many minutes"),
+    "CACHE": ("search_cache_minutes", "float", "Searches reuse job boards fetched within this many minutes (0: always re-check)"),
     "BACKEND": ("llm_backend", "choice:claude-code,api,ollama", "AI provider: claude-code (Claude subscription), api (Claude API key), ollama (local). See `ai`"),
     "MODEL": ("claude_code_model", "str", "Claude Code model alias (opus, sonnet, haiku)"),
     "OLLAMA_MODEL": ("ollama_model", "str", "Ollama model, e.g. qwen3:14b (empty: first installed)"),
@@ -95,8 +96,10 @@ HELP: list[tuple[str, list[tuple[str, str]]]] = [
     ("Search", [
         ("search", "Pick what to look for from a menu (★ jobs like my resume, a field, or keywords)"),
         ("search --last", "Repeat the last search"),
+        ("search --fresh", "Re-check every board now instead of reusing recent results (`set CACHE`)"),
         ("search <keywords> [--level entry] [-l Austin] [--remote]", "Search without the menu"),
-        ("jobs [-s saved] [-g text] [--remote]", "List saved jobs, best match first"),
+        ("jobs [-s saved] [-g text] [--remote]", "Browse saved jobs, best match first"),
+        ("  in the job table", "↑/↓ move, Enter actions, a queue, s save, i ignore, / filter, ? all keys (--plain: just print)"),
         ("profile [--refresh]", "What your resume says you should search for"),
     ]),
     ("Selected job", [

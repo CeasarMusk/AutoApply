@@ -9,7 +9,7 @@ The SimplifyJobs GitHub lists (internships + new grad) have ~8,000 active postin
 | Greenhouse / Lever / Ashby | ~2,000 | Full support |
 | Workday | ~2,300 | Best effort: stops at sign-in (Phase 4) |
 | iCIMS | ~700 | Best effort: stops at sign-in (Phase 5) |
-| SmartRecruiters / Workable / Jobvite | ~400 | Workable and Jobvite full; SmartRecruiters best effort, needs you at its bot check (Phase 3) |
+| SmartRecruiters / Workable / Jobvite | ~400 | Workable and Jobvite full; SmartRecruiters blocks the automated browser (Phase 3) |
 | Company career sites, Oracle, Taleo, SuccessFactors, Pinpoint… | ~2,800 | Best effort (Phase 6) |
 
 Rule for every phase: **AutoApply never clicks Submit, Create Account or sign-in, and never touches bot
@@ -41,7 +41,7 @@ checks.** It may click "Apply"-type links to reach a form. Password fields are n
 Dry-run results: Workable filled almost completely. Workday and iCIMS reach sign-in with the email filled.
 A Gusto-hosted company page stops at Cloudflare's human check.
 
-## Phase 3: Single-page ATS adapters (SmartRecruiters, Workable, Jobvite): Workable and Jobvite done, one check left
+## Phase 3: Single-page ATS adapters (SmartRecruiters, Workable, Jobvite): ✅ done (SmartRecruiters blocked by its bot check)
 
 Adapters are in `apply/sites/__init__.py`. Full support needs 3 real runs with no failed fields. Results (2026-12-29):
 
@@ -49,10 +49,10 @@ Adapters are in `apply/sites/__init__.py`. Full support needs 3 real runs with n
   checkboxes are scanned and ticked. It pre-fills Address with its own guess, so check that field.
 - **Jobvite: full support.** 3 companies' first pages dry-run with no failed fields, and the user ran a 3-page form
   that filled well past "Next". Some companies show a consent page first (the user accepts it).
-- **SmartRecruiters: best effort.** `/apply` only shows the posting, so the adapter clicks the posting's button. The
-  form is behind a DataDome bot check, which blocks headless dry runs.
-  - [ ] Left: a normal run where the user solves the check. If the form uses shadow DOM (`spl-*` components),
-    `scan.py` / `fill.py` need to look inside shadow roots.
+- **SmartRecruiters: best effort, blocked.** `/apply` only shows the posting, so the adapter clicks the posting's
+  button. The form is behind a DataDome bot check: headless runs are stopped, and in a normal run the site still
+  answered "access is temporarily restricted" after the user solved the captcha. AutoApply doesn't work around bot
+  checks, so it points the user to their normal browser. The form itself has never been seen, so filling is untested.
 
 ## Phase 4: Workday (largest share)
 

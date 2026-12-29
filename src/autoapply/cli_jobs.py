@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import webbrowser
 from datetime import datetime, timezone
 
@@ -15,11 +16,12 @@ from rich.table import Table
 from rich.text import Text
 from sqlmodel import col, func, select
 
-from . import config, db, sources
+from . import config, db, job_table, sources
 from .apply import sites
 from .jobs import details, presets
 from .jobs import profile as profile_mod
 from .jobs import queue as queue_mod
+from .jobs.actions import JobActions
 from .jobs.rank import score
 from .jobs.search import Filters, matches, store
 from .models import Job
@@ -53,6 +55,10 @@ def _ago(dt: datetime | None) -> str:
     if days < 730:
         return f"{days // 30}mo"
     return f"{days // 365}y"
+
+
+def _minutes(n: float) -> str:
+    return f"{n:g} min" if n < 120 else f"{n / 60:.3g} h"
 
 
 def _get_job(job_id: int) -> Job:
@@ -197,11 +203,11 @@ def _sort_key(j: Job):
     return (j.match_score if j.match_score is not None else -1, posted)
 
 
-def _keryx_jobs(cfg, status) -> list:
-    """Keryx's offline list, re-downloaded first if it's older than keryx_sync_hours."""
+def _keryx_jobs(cfg, status, fresh: bool = False) -> list:
+    """Keryx's offline list, re-downloaded first if it's older than keryx_sync_hours (or fresh is set)."""
     if not cfg.use_keryx:
         return []
-    if sources.keryx.sync_due(cfg.keryx_sync_hours):
+    if sources.keryx.sync_due(cfg.keryx_sync_hours) or (fresh and cfg.keryx_sync_hours > 0):
         status.update("Updating the Keryx internship / new-grad list…")
         try:
             sources.keryx.sync()
@@ -210,9 +216,9 @@ def _keryx_jobs(cfg, status) -> list:
     return sources.keryx.load()
 
 
-def run_search(f: Filters, label: str) -> None:
+def run_search(f: Filters, label: str, plain: bool = False, fresh: bool = False) -> None:
     cfg = config.load_config()
-    targets = sources.search_targets(cfg)
+    targets = sources.search_targets(cfg, fresh=fresh)
     if not targets and not cfg.use_keryx:
         _fail("Nothing to search: the built-in list and Keryx are off and you haven't added companies.")
 
@@ -220,16 +226,17 @@ def run_search(f: Filters, label: str) -> None:
     # Boards with a search box (Workday, Oracle, SmartRecruiters) get asked for these terms.
     query = tuple(f.keywords or f.require)
     with console.status("Loading job lists…") as status:
-        offline = [j for j in _keryx_jobs(cfg, status) if matches(j, f)]
+        offline = [j for j in _keryx_jobs(cfg, status, fresh) if matches(j, f)]
         n_live = 0
         if cfg.use_keryx and cfg.keryx_live:
             extra = sources.keryx.live_targets(offline, cfg.keryx_live_max_boards, skip=targets)
             n_live = len(extra)
             targets = targets + extra
         status.update(f"Fetching {len(targets)} job boards…")
-        report = sources.fetch_all(targets, query=query, cache_minutes=cfg.board_cache_minutes,
+        report = sources.fetch_all(targets, query=query, cache_minutes=cfg.search_cache_minutes,
+                                   fresh=fresh, known=offline,
                                    progress=lambda d, n: status.update(f"Fetching job boards… {d}/{n}"))
-    sources.prune_cache()
+    sources.prune_cache(max(2 * 86400, cfg.search_cache_minutes * 60))
     live_hits = [j for j in report.jobs if matches(j, f)]
     # A Keryx row for a board we just read in full that no longer lists it has closed since.
     offline = [j for j in offline
@@ -260,7 +267,7 @@ def run_search(f: Filters, label: str) -> None:
         console.print(f"[yellow]![/yellow] {esc(key)}: {esc(err)}", highlight=False)
     if len(errors) > 5:
         console.print(f"[yellow]![/yellow] …and {len(errors) - 5} more boards couldn't be fetched.", highlight=False)
-    boards = f"{len(report.per_company)} boards" + (f" ({report.cached} cached)" if report.cached else "")
+    boards = f"{len(report.per_company)} boards" + (f" ({report.cached} reused)" if report.cached else "")
     if cfg.use_keryx:
         boards += f" + Keryx's offline list" + (f", {n_live} of its boards checked live" if n_live else "")
     console.print(
@@ -268,12 +275,19 @@ def run_search(f: Filters, label: str) -> None:
         f"[bold]{len(result.new) + result.updated}[/bold] match ([green]{len(result.new)} new[/green])"
         + (f", {result.closed} saved jobs no longer posted" if result.closed else "") + "."
     )
+    if report.oldest is not None:
+        age = int((time.time() - report.oldest) // 60)
+        console.print(f"[dim]Reused boards were fetched up to {_minutes(age)} ago (kept for {_minutes(cfg.search_cache_minutes)}, "
+                      "`set CACHE`). `search --last --fresh` re-checks them all now.[/dim]")
     if not table_rows:
         console.print("[dim]Nothing matched. Try a broader level or location.[/dim]")
         return
-    console.print(_table(table_rows, "Best matches" if prof else "Matches", show_skills=bool(prof)))
-    if len(arranged) > 30:
-        console.print(f"[dim]…{len(arranged) - 30} more: `jobs`[/dim]")
+    if _interactive() and not plain:
+        _browse(arranged, label)
+    else:
+        console.print(_table(table_rows, "Best matches" if prof else "Matches", show_skills=bool(prof)))
+        if len(arranged) > 30:
+            console.print(f"[dim]…{len(arranged) - 30} more: `jobs`[/dim]")
     console.print("[dim]`queue build` lines these up to apply to one after another, best match or newest first.[/dim]")
     console.print("[dim]`use <id>` then `info` / `open` / `save`. Listings credited to remoteok.com, "
                   "SimplifyJobs (github.com/SimplifyJobs) and Keryx (github.com/GodlyDonuts/keryx). "
@@ -289,13 +303,15 @@ def search(
     exclude: list[str] = typer.Option(None, "--exclude", "-x", help="Drop titles with this word. Repeatable."),
     level: str = typer.Option(None, "--level", help="intern, entry, mid, senior, any"),
     last: bool = typer.Option(False, "--last", help="Repeat the last menu search without asking."),
+    plain: bool = typer.Option(False, "--plain", help="Print the table instead of opening the interactive one."),
+    fresh: bool = typer.Option(False, "--fresh", help="Re-check every board now instead of reusing recently fetched ones."),
 ) -> None:
     """Search job boards. With no arguments, pick what to look for from a menu."""
     cfg = config.load_config()
     if last:
         if not cfg.last_search:
             _fail("No previous search yet.")
-        run_search(_filters_from_saved(cfg.last_search), cfg.last_search["label"])
+        run_search(_filters_from_saved(cfg.last_search), cfg.last_search["label"], plain, fresh)
         return
 
     if keywords or location or remote or exclude or level:
@@ -307,7 +323,7 @@ def search(
             locations=["@US" if l.strip().lower() in ("us", "usa", "united states") else l for l in (location or [])],
             remote_only=remote,
         )
-        run_search(f, " ".join(keywords or []) or "custom filters")
+        run_search(f, " ".join(keywords or []) or "custom filters", plain, fresh)
         return
 
     if not sys.stdin.isatty():
@@ -316,7 +332,7 @@ def search(
     if saved is None:
         console.print("Cancelled.")
         return
-    run_search(_filters_from_saved(saved), saved["label"])
+    run_search(_filters_from_saved(saved), saved["label"], plain, fresh)
 
 
 # ---------------------------------------------------------------------------
@@ -395,15 +411,113 @@ def _table(rows: list[dict], title: str, show_status: bool = False, show_skills:
     return t
 
 
+def _interactive() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _job_details(row: dict) -> tuple[str, str]:
+    """(facts, description) for the table's details pane. Database only: never fetches."""
+    with db.session() as s:
+        job = s.get(Job, row["id"])
+    if job is None:
+        return "", ""
+    site = sites.for_job(job)
+    facts = [job.salary, job.employment_type, job.department, "remote" if row["remote"] else None,
+             f"posted {job.posted_at:%Y-%m-%d}" if job.posted_at else None,
+             f"applies on {site.label}" + ("" if site.full_support else " (best effort)"),
+             "in the queue" if row["queued"] else None, job.status]
+    return " · ".join(f for f in facts if f), job.description or ""
+
+
+def _browse(rows: list[dict], title: str, show_ignored: bool = False) -> None:
+    """Interactive table: Enter opens a menu for the job, then the table comes back where it was."""
+    for r in rows:
+        site, full = sites.describe(r["source"])
+        r.update(ago=_ago(r["posted"]), full=full, site="Remote OK" if r["source"] == "remoteok" else site)
+    actions = JobActions(rows)
+    state = job_table.TableState(rows, title, show_ignored=show_ignored)
+    by_id = {r["id"]: r for r in rows}
+    while (job_id := job_table.browse(state, actions, _job_details)) is not None:
+        state.message = _job_menu(by_id[job_id], actions)
+        actions.refresh()
+    done = actions.summary()
+    if done:
+        hint = " [dim]`queue run` applies to what's queued.[/dim]" if "queued" in done else ""
+        console.print(f"[green]✓[/green] {done}.{hint}")
+
+
+def _pause() -> None:
+    questionary.press_any_key_to_continue("Press any key to go back to the table.").ask()
+
+
+def _job_menu(row: dict, actions: JobActions) -> str:
+    """Ask what to do with one job and do it. Returns a message for the table's footer."""
+    while True:
+        choice = _ask(questionary.select(
+            f"{row['title']} @ {row['company']}",
+            choices=[
+                questionary.Choice("Apply now", value="apply"),
+                questionary.Choice("Read description", value="info"),
+                questionary.Choice("Remove from queue" if row["queued"] else "Add to queue", value="queue"),
+                questionary.Choice("Save", value="save"),
+                questionary.Choice("Open in browser", value="open"),
+                questionary.Choice("Ignore", value="ignore"),
+                questionary.Choice("Back to the table", value="back"),
+            ],
+        ))
+        if choice != "info":
+            break
+        try:
+            job_show(row["id"], full=False)
+        except typer.Exit:
+            pass
+    if choice == "queue":
+        return actions.toggle_queue([row])
+    if choice == "save":
+        return actions.save([row])
+    if choice == "ignore":
+        return actions.ignore([row])
+    if choice == "open":
+        return actions.open(row)
+    if choice == "apply":
+        return _apply_from_table(row)
+    return ""
+
+
+def _apply_from_table(row: dict) -> str:
+    from .cli_apply import apply_one
+
+    if row["applied"] and not _ask(questionary.confirm("You already applied to this one. Open it anyway?", default=False)):
+        return ""
+    try:
+        outcome = apply_one(_get_job(row["id"]))
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted.[/yellow]")
+        return "Application interrupted; not marked as applied."
+    if outcome == "applied":
+        with db.session() as s:
+            queue_mod.remove(s, [row["id"], *row["also"]])
+        return f"Applied: {row['title']} @ {row['company']}"
+    if outcome.startswith("error:"):
+        console.print(f"[red]{esc(outcome.removeprefix('error:'))}[/red]")
+        _pause()
+        return "The application didn't open."
+    return "Not marked as applied."
+
+
 def jobs(
     status: str = typer.Option(None, "--status", "-s", help=f"Only this status: {', '.join(STATUSES)}"),
     company: str = typer.Option(None, "--company", "-c", help="Only this company."),
     query: str = typer.Option(None, "--grep", "-g", help="Only titles containing this text."),
     remote: bool = typer.Option(False, "--remote", help="Only remote jobs."),
     show_all: bool = typer.Option(False, "--all", "-a", help="Include ignored and closed jobs."),
-    limit: int = typer.Option(40, "--limit", "-n"),
+    limit: int = typer.Option(None, "--limit", "-n", help="Show at most this many (printed table: 40 unless set)."),
+    plain: bool = typer.Option(False, "--plain", help="Print the table instead of opening the interactive one."),
 ) -> None:
-    """List saved jobs, best match first."""
+    """Browse saved jobs, best match first."""
+    interactive = _interactive() and not plain
+    if limit is None and not interactive:
+        limit = 40
     with db.session() as s:
         q = select(Job)
         if status:
@@ -417,14 +531,17 @@ def jobs(
         if remote:
             q = q.where(Job.remote == True)  # noqa: E712
         q = q.order_by(col(Job.match_score).desc().nulls_last(), col(Job.posted_at).desc().nulls_last())
-        rows = arrange([_row(j) for j in s.exec(q).all()], per_company=3 if not company else 10**6)
+        rows = arrange([_row(j, new=interactive and j.status == "new") for j in s.exec(q).all()], per_company=3 if not company else 10**6)
         total = len(rows)
         rows = rows[:limit]
     if not rows:
         console.print("No jobs saved yet. Run `search`." if not (status or company or query) else "No jobs match.")
         return
-    title = f"{total} job{'s' if total != 1 else ''}" + (f" (top {limit})" if total > limit else "") + \
+    title = f"{total} job{'s' if total != 1 else ''}" + (f" (top {limit})" if limit is not None and total > limit else "") + \
         ("  ·  same role in several cities shown once" if any(r["also"] for r in rows) else "")
+    if interactive:
+        _browse(rows, "Saved jobs" if not status else f"Jobs: {status}", show_ignored=show_all or status == "ignored")
+        return
     console.print(_table(rows, title, show_status=True, show_skills=any(r["skills"] for r in rows)))
 
 

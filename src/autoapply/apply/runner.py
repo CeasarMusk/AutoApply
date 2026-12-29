@@ -548,7 +548,8 @@ def run(job: Job, resume: MasterResume | None, resume_file: Path, *, headless: b
                 if fields or not auto:
                     if not fields:
                         console.print("[yellow]" + (
-                            "The site is checking that you're human. Solve it in the browser; "
+                            "The site is checking that you're human. Solve it in the browser. If it still blocks you, "
+                            f"close this and apply in your normal browser (`job open {job.id}`). Otherwise, "
                             if sites.is_challenge(page) else
                             "No form fields found on this page. If there's an Apply button or a sign-in, do that; ")
                             + "AutoApply fills the form when it appears.[/yellow]")

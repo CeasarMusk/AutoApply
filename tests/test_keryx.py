@@ -261,6 +261,69 @@ def test_board_cache(monkeypatch):
     assert calls == ["stripe", "stripe"]
 
 
+def _age_cache(slug, hours):
+    path = sources._cache_file("greenhouse", slug, ())
+    data = json.loads(path.read_text())
+    data["at"] -= hours * 3600
+    path.write_text(json.dumps(data))
+
+
+def _gh_job(ext, posted=None):
+    return RawJob(source="greenhouse", company_slug="stripe", external_id=ext, company="Stripe", title="SWE", url="u",
+                  posted_at=posted)
+
+
+def test_fresh_asks_again_and_updates_the_cache(monkeypatch):
+    calls = []
+    monkeypatch.setattr(greenhouse, "fetch", lambda http, slug, query=(): calls.append(slug) or [_gh_job(str(len(calls)))])
+    board = [("greenhouse", "stripe")]
+    sources.fetch_all(board, cache_minutes=180)
+    assert sources.fetch_all(board, cache_minutes=180, fresh=True).cached == 0
+    after = sources.fetch_all(board, cache_minutes=180)
+    assert len(calls) == 2 and after.jobs[0].external_id == "2" and after.oldest
+
+
+@pytest.mark.parametrize("hours,ext,posted_ago_days,asked", [
+    (1, "new", 0, True),  # a feed knows a posting the cached board doesn't
+    (1, "old", 0, False),  # the cached board has it
+    (1, "new", 5, False),  # predates the cached copy, so it has closed: don't keep asking
+    (0.1, "new", 0, False),  # just fetched
+])
+def test_cached_board_is_rechecked_for_new_postings(monkeypatch, hours, ext, posted_ago_days, asked):
+    from datetime import datetime, timedelta, timezone
+
+    calls = []
+    monkeypatch.setattr(greenhouse, "fetch", lambda http, slug, query=(): calls.append(slug) or [_gh_job("old")])
+    board = [("greenhouse", "stripe")]
+    sources.fetch_all(board, cache_minutes=180)
+    _age_cache("stripe", hours)
+    known = [_gh_job(ext, datetime.now(timezone.utc) - timedelta(days=posted_ago_days))]
+    report = sources.fetch_all(board, cache_minutes=180, known=known)
+    assert (len(calls) == 2) == asked and (report.cached == 0) == asked
+
+
+def test_failed_recheck_keeps_the_cached_board(monkeypatch):
+    from datetime import datetime, timezone
+
+    monkeypatch.setattr(greenhouse, "fetch", lambda http, slug, query=(): [_gh_job("old")])
+    sources.fetch_all([("greenhouse", "stripe")], cache_minutes=180)
+    _age_cache("stripe", 1)
+
+    def down(http, slug, query=()):
+        raise sources.SourceError("down")
+
+    monkeypatch.setattr(greenhouse, "fetch", down)
+    report = sources.fetch_all([("greenhouse", "stripe")], cache_minutes=180, known=[_gh_job("new", datetime.now(timezone.utc))])
+    assert [j.external_id for j in report.jobs] == ["old"] and not report.errors
+
+
+def test_old_cache_setting_carries_over_only_if_changed():
+    from autoapply.config import Config
+
+    assert Config.model_validate({"board_cache_minutes": 15.0}).search_cache_minutes == 180
+    assert Config.model_validate({"board_cache_minutes": 0}).search_cache_minutes == 0
+
+
 def test_query_only_reaches_search_boards(monkeypatch):
     seen = {}
     monkeypatch.setattr(greenhouse, "fetch", lambda http, slug, query=(): seen.setdefault("gh", query) and [])

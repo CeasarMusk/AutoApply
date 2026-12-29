@@ -60,6 +60,7 @@ class Listing(list):
     so jobs missing from it mustn't be marked closed."""
 
     complete: bool = True
+    cached_at: float | None = None  # when it was fetched, if it came from the local cache
 
 
 def client() -> httpx.Client:

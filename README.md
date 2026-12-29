@@ -72,8 +72,9 @@ the open US internship / new-grad roles every 15 minutes. AutoApply uses it in t
 
 Being polite to those APIs: requests to the same host (or shared Workday/Oracle cluster) are spaced
 and limited to 2 at a time, a `429`/`503` is retried once after its `Retry-After` (or the board is
-skipped), and any board fetched in the last `CACHE` minutes (default 15) is read from
-`~/.autoapply/cache` instead. Workday and Oracle boards are searched with your keywords (a few pages)
+skipped), and any board fetched in the last `CACHE` minutes (default 180) is read from
+`~/.autoapply/cache` instead, whatever you search for. A reused board is still asked again if Keryx or the
+GitHub lists show a new posting it lacks, and `search --fresh` re-checks everything. Workday and Oracle boards are searched with your keywords (a few pages)
 rather than downloaded whole. Listings that arrive without a description (Keryx, Workday) get it
 fetched once, when you open, tailor or apply to the job.
 
@@ -84,6 +85,7 @@ what it recognizes and you finish the rest in the browser.
 |---|---|
 | `search` | Menu search (above) |
 | `search --last` | Repeat the last search |
+| `search --fresh` (also with `--last`) | Re-check every board now instead of reusing recent results |
 | `search "data engineer" --level entry -l US` | Search without the menu |
 | `jobs [-s saved] [-g text] [--remote] [--all]` | Saved jobs, best match first |
 | `use <id>` → `info` / `open` / `save` / `ignore`, `back` | Work with one job |

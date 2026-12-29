@@ -91,4 +91,4 @@ def test_ollama_and_keryx_options(sh, capsys):
     sh.handle("set CACHE -1")
     cfg = config.load_config()
     assert (cfg.llm_backend, cfg.ollama_model, cfg.keryx_sync_hours, cfg.keryx_live_max_boards) == ("ollama", "qwen3:14b", 6.5, 10)
-    assert cfg.board_cache_minutes == 15 and "≥ 0" in capsys.readouterr().out
+    assert cfg.search_cache_minutes == 180 and "≥ 0" in capsys.readouterr().out

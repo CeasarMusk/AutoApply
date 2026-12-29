@@ -7,9 +7,10 @@ import dataclasses
 import hashlib
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from .. import config
 from . import (ashby, bamboohr, github_lists, greenhouse, keryx, lever, oracle, remoteok, smartrecruiters, starter, urls,
@@ -33,11 +34,17 @@ class FetchReport:
     # Boards whose whole listing came back, so saved jobs missing from it can be marked closed.
     fetched_keys: dict[tuple[str, str], set[str]] = field(default_factory=dict)
     cached: int = 0  # boards answered from the local cache
+    oldest: float | None = None  # when the oldest of those was fetched (epoch seconds)
 
 
 # ---------------------------------------------------------------------------
 # per-board cache, so repeated searches don't re-ask the same boards
 # ---------------------------------------------------------------------------
+
+
+# A cached board older than this is asked again if a feed lists a new posting it doesn't have. Feeds
+# themselves (one request each, and how new postings are noticed) are never reused for longer.
+RECHECK_S = 15 * 60
 
 
 def _cache_dir():
@@ -61,6 +68,7 @@ def _cache_get(ats: str, slug: str, query: tuple[str, ...], ttl_s: float) -> Lis
         return None
     out = Listing()
     out.complete = bool(data.get("complete"))
+    out.cached_at = data["at"]
     for j in data.get("jobs") or []:
         j["posted_at"] = parse_dt(j.get("posted_at"))
         out.append(RawJob(**j))
@@ -123,29 +131,33 @@ def fetch_company(ats: str, slug: str, http=None, query: tuple[str, ...] = ()) -
 
 def fetch_all(companies: list[tuple[str, str]], workers: int = 24,
               progress: Callable[[int, int], None] | None = None,
-              query: tuple[str, ...] = (), cache_minutes: float = 0) -> FetchReport:
+              query: tuple[str, ...] = (), cache_minutes: float = 0, fresh: bool = False,
+              known: Iterable[RawJob] = ()) -> FetchReport:
     """Fetch every (ats, slug) in parallel. One company failing doesn't stop the rest.
 
     Requests are spaced per host (see base.polite), and with cache_minutes > 0 a board fetched
-    that recently is answered from the local cache instead. progress(done, total) is called as
-    each board finishes.
+    that recently is answered from the local cache instead (fresh=True asks anyway, and updates
+    the cache). So a long cache doesn't hide new postings, a cached board is asked again when a feed
+    or `known` (jobs from elsewhere, e.g. Keryx) lists a recent posting it lacks.
+    progress(done, total) is called as each board finishes.
     """
     report = FetchReport()
     feed_jobs: list[RawJob] = []
     boards_ok: set[tuple[str, str]] = set()  # boards fetched without error (complete or not)
     ttl = cache_minutes * 60
 
-    def one(ats: str, slug: str, http) -> tuple[list[RawJob], bool]:
+    def one(ats: str, slug: str, http, ask: bool = fresh) -> list[RawJob]:
         q = tuple(query) if _uses_query(ats) else ()
-        hit = _cache_get(ats, slug, q, ttl)
+        hit = None if ask else _cache_get(ats, slug, q, min(ttl, RECHECK_S) if ats in FEEDS else ttl)
         if hit is not None:
-            return hit, True
+            return hit
         jobs = fetch_company(ats, slug, http, query=q)
         if ttl > 0:
             _cache_put(ats, slug, q, jobs)
-        return jobs, False
+        return jobs
 
     with client() as http, ThreadPoolExecutor(max_workers=workers) as pool:
+        results: dict[tuple[str, str], list[RawJob]] = {}
         futures = {pool.submit(one, ats, slug, http): (ats, slug) for ats, slug in companies}
         for done, fut in enumerate(as_completed(futures), 1):
             if progress:
@@ -153,22 +165,34 @@ def fetch_all(companies: list[tuple[str, str]], workers: int = 24,
             ats, slug = futures[fut]
             key = f"{ats}:{slug}"
             try:
-                jobs, cached = fut.result()
+                results[(ats, slug)] = fut.result()
             except NotFound:
                 report.errors[key] = "board not found (check the slug)"
                 continue
             except SourceError as e:
                 report.errors[key] = str(e)
                 continue
-            report.cached += cached
-            report.per_company[key] = len(jobs)
-            if ats in FEEDS:
-                feed_jobs.extend(jobs)
-                continue
-            report.jobs.extend(jobs)
-            boards_ok.add((ats, slug))
-            if getattr(jobs, "complete", True):
-                report.fetched_keys[(ats, slug)] = {j.dedupe_key for j in jobs}
+        listed = [*known, *(j for (ats, _), jobs in results.items() if ats in FEEDS for j in jobs)]
+        again = {pool.submit(one, ats, slug, http, True): (ats, slug) for ats, slug in _outdated(results, listed)}
+        for fut in as_completed(again):
+            try:
+                results[again[fut]] = fut.result()
+            except SourceError:
+                pass  # keep the cached copy
+
+    for (ats, slug), jobs in results.items():
+        at = getattr(jobs, "cached_at", None)
+        if at is not None:
+            report.cached += 1
+            report.oldest = min(at, report.oldest or at)
+        report.per_company[f"{ats}:{slug}"] = len(jobs)
+        if ats in FEEDS:
+            feed_jobs.extend(jobs)
+            continue
+        report.jobs.extend(jobs)
+        boards_ok.add((ats, slug))
+        if getattr(jobs, "complete", True):
+            report.fetched_keys[(ats, slug)] = {j.dedupe_key for j in jobs}
     # A feed listing on a board we fetched is a duplicate without the description; keep the board's copy.
     # Listings on boards that failed stand in for them, so those failures aren't worth reporting.
     for j in feed_jobs:
@@ -179,6 +203,25 @@ def fetch_all(companies: list[tuple[str, str]], workers: int = 24,
             report.fetched_keys.setdefault((j.source, j.company_slug), set()).add(j.dedupe_key)
         # else: the board failed (maybe briefly), so don't close its saved jobs based on the feed alone
     return report
+
+
+def _outdated(results: dict[tuple[str, str], list[RawJob]], listed: Iterable[RawJob]) -> set[tuple[str, str]]:
+    """Cached whole boards missing a listed job that was posted on or after the day they were fetched.
+    (By day, because feeds often give only a date.)"""
+    now = time.time()
+    cached = {}
+    for board, jobs in results.items():
+        at = getattr(jobs, "cached_at", None)
+        if board[0] not in FEEDS and at is not None and jobs.complete and now - at > RECHECK_S:
+            cached[board] = (datetime.fromtimestamp(at, timezone.utc).date(), {j.dedupe_key for j in jobs})
+    out = set()
+    for j in listed:
+        board = (j.source, j.company_slug)
+        if board in cached and board not in out and j.posted_at:
+            day, keys = cached[board]
+            if j.posted_at.astimezone(timezone.utc).date() >= day and j.dedupe_key not in keys:
+                out.add(board)
+    return out
 
 
 def fetch_description(source: str, slug: str, external_id: str, http=None) -> str:
@@ -208,7 +251,7 @@ def detect(slug: str) -> list[tuple[str, int]]:
     return found
 
 
-def search_targets(cfg) -> list[tuple[str, str]]:
+def search_targets(cfg, fresh: bool = False) -> list[tuple[str, str]]:
     """Boards a search asks directly: your companies, the starter list, GitHub-list boards, and feeds.
 
     Keryx's offline list isn't here: it's read from disk, and the boards behind its matches are
@@ -220,7 +263,7 @@ def search_targets(cfg) -> list[tuple[str, str]]:
     if cfg.use_github_lists:
         try:
             with client() as http:
-                targets += github_lists.boards(github_lists.listings(http))
+                targets += github_lists.boards(github_lists.listings(http, 0 if fresh else github_lists.TTL_SECONDS))
         except SourceError:
             pass  # the feed itself will report the error
         targets.append((github_lists.NAME, "all"))

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 DEFAULT_MODEL = "claude-opus-5-5"
 
@@ -107,7 +107,7 @@ class Config(BaseModel):
     keryx_sync_hours: float = 12  # re-download the Keryx list when a search finds it older (0: only `keryx sync`)
     keryx_live: bool = True  # also ask the boards behind Keryx matches directly, for up-to-the-minute listings
     keryx_live_max_boards: int = 40  # at most this many of those boards per search
-    board_cache_minutes: float = 15  # reuse a board's listing fetched this recently (0: always refetch)
+    search_cache_minutes: float = 180  # searches reuse a board's listing fetched this recently (0: always refetch)
     search: SearchDefaults = Field(default_factory=SearchDefaults)
     last_search: dict | None = None  # the last preset picked in the search menu
     resume_file: str | None = None  # the resume file uploaded to applications (copied here on import)
@@ -116,6 +116,17 @@ class Config(BaseModel):
     ai_essays: bool = True  # draft answers to required open-ended questions with AI
     ask_optional: bool = True  # ask about optional questions it can't answer (False: leave them blank)
     queue_order: Literal["match", "recent"] = "match"  # apply queue: best match or most recently posted first
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_names(cls, data):
+        # board_cache_minutes defaulted to 15 and was always written out, so only a changed value was chosen.
+        if isinstance(data, dict) and "board_cache_minutes" in data:
+            data = dict(data)
+            old = data.pop("board_cache_minutes")
+            if old != 15:
+                data.setdefault("search_cache_minutes", old)
+        return data
 
 
 def keep_document(src: Path, stem: str) -> Path:
