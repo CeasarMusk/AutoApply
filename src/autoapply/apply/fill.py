@@ -70,22 +70,40 @@ def fill(page, f: Field, value) -> None:
                 if f.kind == "yesno":
                     opt.click(timeout=5_000)
                 else:
-                    try:
-                        opt.check(timeout=3_000)
-                    except Exception:
-                        opt.check(force=True, timeout=3_000)
+                    _check(opt)
         elif f.kind == "checkbox":
             if str(value).strip().lower() in ("yes", "true", "1", "checked", "y"):
-                try:
-                    loc.check(timeout=3_000)
-                except Exception:
-                    loc.check(force=True, timeout=3_000)
+                _check(loc)
         else:
             raise FillError(f"don't know how to fill a {f.kind}")
     except FillError:
         raise
     except Exception as e:
         raise FillError(str(e).splitlines()[0][:160]) from e
+
+
+def _check(loc) -> None:
+    """Tick a radio/checkbox. Styled ones hide the real input behind a [role=radio] box (Workable) or
+    its <label> (Jobvite), and may only update after a re-render: click what's visible, then wait.
+    Never force a click: it would land on whatever covers the option, such as a cookie banner."""
+    if loc.is_checked():
+        return
+    wrapper = loc.locator("xpath=ancestor::*[@role='radio' or @role='checkbox'][1]")
+    for target in (wrapper, loc, loc.locator("xpath=ancestor::label[1]"), None):
+        try:
+            if target is None:
+                loc.evaluate("el => el.click()")  # covered or invisible: click it from the page
+            elif not target.count() or not target.is_visible():
+                continue
+            else:
+                target.click(timeout=2_000)
+        except Exception:
+            continue
+        for _ in range(10):
+            if loc.is_checked():
+                return
+            loc.page.wait_for_timeout(100)
+    raise FillError("couldn't tick it")
 
 
 MONTH_JS = r"""(el, m) => {

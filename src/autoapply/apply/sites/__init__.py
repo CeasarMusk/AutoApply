@@ -10,6 +10,7 @@ Adapters never click Submit, Create Account, or anything that sends the applicat
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit, urlunsplit
 
 from ...models import Job
 from .. import scan
@@ -48,7 +49,7 @@ class Site:
     def form_url(self, job: Job) -> str:
         return job.apply_url or job.url
 
-    def enrich(self, job: Job, fields: list[scan.Field]) -> None:
+    def enrich(self, job: Job, fields: list[scan.Field], page=None) -> None:
         """Add details the page doesn't show (e.g. Greenhouse's question API)."""
 
     def step_signature(self, page) -> str:
@@ -77,8 +78,10 @@ CHALLENGE_RE = re.compile(r"verify(ing)? you are (a )?human|performing security 
 
 
 def is_challenge(page) -> bool:
-    """A bot check (Cloudflare etc.) is in the way. You solve these; AutoApply never tries to."""
+    """A bot check (Cloudflare, DataDome etc.) is in the way. You solve these; AutoApply never tries to."""
     try:
+        if any("captcha-delivery.com" in f.url for f in page.frames):  # DataDome: the page itself is empty
+            return True
         return bool(CHALLENGE_RE.search(page.title() + " " + page.inner_text("body")[:3000]))
     except Exception:
         return False
@@ -117,11 +120,23 @@ def click_apply(ctx, page):
                 el.click(timeout=5_000)
             except Exception:
                 continue
-            page.wait_for_timeout(1_500)
-            target = ctx.pages[-1] if len(ctx.pages) > tabs else page
-            _settle(target)
-            return target
+            return _after_click(ctx, page, tabs)
     return None
+
+
+def _after_click(ctx, page, tabs: int):
+    """The page showing the form after an Apply click: a new tab if one opened."""
+    page.wait_for_timeout(1_500)
+    target = ctx.pages[-1] if len(ctx.pages) > tabs else page
+    _settle(target)
+    return target
+
+
+def _with_apply(url: str, tail: str = "/apply") -> str:
+    """Posting URL → its form URL. Keeps the query string (tracking, source)."""
+    u = urlsplit(url)
+    path = re.sub(r"/apply/?$", "", u.path.rstrip("/"))
+    return urlunsplit((u.scheme, u.netloc, path + tail, u.query, ""))
 
 
 class Greenhouse(Site):
@@ -133,7 +148,7 @@ class Greenhouse(Site):
             return job.apply_url
         return f"https://job-boards.greenhouse.io/{job.company_slug}/jobs/{job.external_id}"
 
-    def enrich(self, job: Job, fields: list[scan.Field]) -> None:
+    def enrich(self, job: Job, fields: list[scan.Field], page=None) -> None:
         scan.enrich_greenhouse(fields, scan.greenhouse_questions(job.company_slug, job.external_id))
 
     def prepare(self, ctx, page):
@@ -155,9 +170,78 @@ class Ashby(Site):
         return page
 
 
-ADAPTERS: dict[str, Site] = {s.name: s for s in (Greenhouse(), Lever(), Ashby())}
-LABELS = {"workday": "Workday", "icims": "iCIMS", "smartrecruiters": "SmartRecruiters", "workable": "Workable",
-          "jobvite": "Jobvite", "bamboohr": "BambooHR", "oracle": "Oracle Cloud", "remoteok": "Remote OK",
+class Workable(Site):
+    name, label, full_support = "workable", "Workable", True
+
+    def form_url(self, job: Job) -> str:
+        url = job.apply_url or job.url
+        # Short links (/j/<id>) and postings both have their form at …/apply/
+        return _with_apply(url, "/apply/") if re.search(r"workable\.com/(?:[^?#]*/)?j/[^/?#]+", url) else url
+
+
+class SmartRecruiters(Site):
+    """The form is a separate app behind a DataDome bot check, opened by the posting's button."""
+
+    name, label = "smartrecruiters", "SmartRecruiters"
+
+    def prepare(self, ctx, page):
+        dismiss_cookies(page)
+        # An <a> without href, so it has no link role and click_apply can't see it.
+        # "Apply with SmartR" is .js-smartr-oneclick: a sign-in, so never that one.
+        btn = page.locator("a.js-oneclick, button.js-oneclick")
+        for i in range(min(btn.count(), 6)):
+            try:
+                if not btn.nth(i).is_visible():
+                    continue
+                tabs = len(ctx.pages)
+                btn.nth(i).click(timeout=5_000)
+            except Exception:
+                continue
+            return _after_click(ctx, page, tabs)
+        return super().prepare(ctx, page)
+
+
+JOBVITE_FILES_JS = r"""
+() => Object.fromEntries([...document.querySelectorAll('input[type=file][id^=file-input-]')].map(el => {
+  const n = el.id.slice('file-input-'.length);
+  const l = document.querySelector(`label[for="jv-paste-resume-textarea${n}"]`);
+  const what = ((l && l.textContent) || '').match(/paste your (.+?) here/i);
+  const b = what && [...document.querySelectorAll('[attachment-label]')].find(x => x.getAttribute('attachment-label') === what[1]);
+  return [el.id, { label: what ? what[1] : '', required: !!b && b.getAttribute('aria-required') === 'true' }];
+}))
+"""
+
+
+class Jobvite(Site):
+    name, label, full_support = "jobvite", "Jobvite", True
+
+    def form_url(self, job: Job) -> str:
+        url = job.apply_url or job.url
+        return _with_apply(url) if re.search(r"jobvite\.com/.*?/job/[^/?#]+", url) else url
+
+    def prepare(self, ctx, page):
+        # Some companies show a data-consent page first. Agreeing to it is the user's call, and its
+        # "I agree" button looks like a cookie banner's, so click nothing here.
+        return page
+
+    def enrich(self, job: Job, fields: list[scan.Field], page=None) -> None:
+        """Upload inputs sit in a detached popup; its hidden label says which document it's for."""
+        if page is None:
+            return
+        try:
+            files = page.evaluate(JOBVITE_FILES_JS)
+        except Exception:
+            return
+        for f in fields:
+            info = files.get(f.id or "") if f.kind == "file" and f.frame == 0 else None
+            if info and info["label"]:
+                f.label, f.required = info["label"], f.required or info["required"]
+        # The consent page has a leftover upload that belongs to no question.
+        fields[:] = [f for f in fields if f.label or f.kind != "file"]
+
+
+ADAPTERS: dict[str, Site] = {s.name: s for s in (Greenhouse(), Lever(), Ashby(), Workable(), SmartRecruiters(), Jobvite())}
+LABELS = {"workday": "Workday", "icims": "iCIMS", "bamboohr": "BambooHR", "oracle": "Oracle Cloud", "remoteok": "Remote OK",
           "keryx": "company site", "github": "company site", "web": "company site"}
 
 
@@ -177,5 +261,5 @@ def for_job(job: Job) -> Site:
 def describe(source: str) -> tuple[str, bool]:
     """(site name, fully supported?) for a job source."""
     if source in ADAPTERS:
-        return ADAPTERS[source].label, True
+        return ADAPTERS[source].label, ADAPTERS[source].full_support
     return LABELS.get(source, source), False

@@ -541,7 +541,7 @@ def run(job: Job, resume: MasterResume | None, resume_file: Path, *, headless: b
                                 pass
                     else:
                         fields = scan.scan(page)
-                    site.enrich(job, fields)
+                    site.enrich(job, fields, page)
                     for f in fields:
                         if f.kind == "combobox" and not f.options:
                             scan.load_combobox_options(page, f)

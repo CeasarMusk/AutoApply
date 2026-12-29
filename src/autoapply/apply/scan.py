@@ -66,11 +66,22 @@ SCAN_JS = r"""
     }
     return parts.join('').trim();
   };
+  // Styled radios/checkboxes hide the real input (even with aria-hidden) and show a wrapper instead:
+  // Workable a [role=radio] box, Jobvite the <label> around an icon.
+  const isOption = c => c.type === 'radio' || c.type === 'checkbox';
+  const isStyledOption = c => {
+    const w = isOption(c) && c.closest('[role=radio], [role=checkbox]');
+    return !!w && isVisible(w);
+  };
+  const isOptionVisible = c => {
+    const l = c.closest('label');
+    return isVisible(c) || isStyledOption(c) || (!!l && isVisible(l));
+  };
   const isControl = c => {
     const t = (c.type || '').toLowerCase();
     if (['hidden', 'submit', 'button', 'image', 'reset', 'search', 'password'].includes(t)) return false;  // passwords: never read or saved
     if (/recaptcha|captcha/i.test((c.name || '') + (c.id || '') + (c.className || ''))) return false;
-    if (c.getAttribute('aria-hidden') === 'true') return false;
+    if (c.getAttribute('aria-hidden') === 'true') return isStyledOption(c);
     return true;
   };
   const GENERIC = /^(attach|upload|browse|choose file|select|select\.\.\.|drop files here|enter manually|dropbox|google drive)$/i;
@@ -142,7 +153,10 @@ SCAN_JS = r"""
     if (paired.has(el)) continue;
     const t = (el.type || '').toLowerCase();
     // Ashby names each checkbox of a multi-select after its option; its id says which question it belongs to.
-    const groupKey = (el.id && /-labeled-(checkbox|radio)-\d+$/.test(el.id)) ? el.id.replace(/-labeled-(checkbox|radio)-\d+$/, '') : el.name;
+    // Workable numbers each checkbox separately too, inside a named role=group.
+    const box = t === 'checkbox' && el.closest('[role=group][aria-labelledby]');
+    const boxed = box && box.querySelectorAll('input[type=checkbox]').length > 1;
+    const groupKey = boxed ? 'group:' + box.getAttribute('aria-labelledby') : (el.id && /-labeled-(checkbox|radio)-\d+$/.test(el.id)) ? el.id.replace(/-labeled-(checkbox|radio)-\d+$/, '') : el.name;
     if ((t === 'radio' || t === 'checkbox') && groupKey) {
       if (!groups.has(groupKey)) groups.set(groupKey, []);
       groups.get(groupKey).push(el);
@@ -201,10 +215,10 @@ SCAN_JS = r"""
         const raw = containerLabel(members[0], [members[0], ...buttons]);
         fields.push({ aa: id, kind: 'yesno', label: firstLine(raw), required: reqMark(raw) || labelRequired(lastLabelEl), name: members[0].name || null,
                       id: members[0].id || null, options: buttons.map(b => clean(b.innerText)), multiple: false });
+        continue;
       }
-      continue;
     }
-    if (!visibleMembers.length) continue;
+    if (!members.some(isOptionVisible)) continue;
     members.forEach((m, i) => mark(m, id, i));
     const isRadio = members[0].type === 'radio';
     if (members.length === 1) {
@@ -214,9 +228,13 @@ SCAN_JS = r"""
       continue;
     }
     lastLabelEl = null;
-    const raw = containerLabel(members[0], members);
+    // A radiogroup that names its own question (Workable) beats guessing from nearby text.
+    const group = members[0].closest('[role=radiogroup][aria-labelledby], [role=group][aria-labelledby]');
+    const named = group && members.every(m => group.contains(m)) ? group.getAttribute('aria-labelledby').split(/\s+/)
+      .map(i => (document.getElementById(i) || {}).innerText || '').join(' ') : '';
+    const raw = clean(named) ? named : containerLabel(members[0], members);
     fields.push({ aa: id, kind: isRadio ? 'radio' : 'checkboxes', label: firstLine(raw),
-                  required: members.some(m => m.required) || reqMark(raw) || labelRequired(lastLabelEl), name, id: null,
+                  required: members.some(m => m.required || m.getAttribute('aria-required') === 'true') || reqMark(raw) || labelRequired(lastLabelEl), name, id: null,
                   options: members.map(m => clean(optLabel(m))), multiple: !isRadio });
   }
   return fields;

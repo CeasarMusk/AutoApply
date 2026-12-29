@@ -405,6 +405,127 @@ def test_for_job_routes_by_source_then_url():
     assert sites.for_job(_site_job("remoteok", "https://jobs.ashbyhq.com/acme/1")).name == "ashby"
     assert sites.describe("greenhouse") == ("Greenhouse", True)
     assert sites.describe("icims") == ("iCIMS", False)
+    for name, url in (("workable", "https://apply.workable.com/acme/j/AB12/"),
+                      ("smartrecruiters", "https://jobs.smartrecruiters.com/Acme/744"),
+                      ("jobvite", "https://jobs.jobvite.com/acme/job/oX1")):
+        assert sites.for_job(_site_job("web", url)).name == name
+        assert sites.describe(name)[1] == sites.ADAPTERS[name].full_support
+
+
+@pytest.mark.parametrize("source,url,want", [
+    ("workable", "https://apply.workable.com/j/AB12/apply", "https://apply.workable.com/j/AB12/apply/"),
+    ("workable", "https://apply.workable.com/acme/j/AB12/?ref=x", "https://apply.workable.com/acme/j/AB12/apply/?ref=x"),
+    ("jobvite", "https://jobs.jobvite.com/acme/job/oX1?nl=1&fr=false", "https://jobs.jobvite.com/acme/job/oX1/apply?nl=1&fr=false"),
+    ("jobvite", "https://jobs.jobvite.com/acme/job/oX1/apply", "https://jobs.jobvite.com/acme/job/oX1/apply"),
+    ("jobvite", "https://jobs.jobvite.com/acme/jobs", "https://jobs.jobvite.com/acme/jobs"),
+    ("smartrecruiters", "https://jobs.smartrecruiters.com/Acme/744", "https://jobs.smartrecruiters.com/Acme/744"),
+])
+def test_form_url_small_ats(source, url, want):
+    assert sites.for_job(_site_job(source, url)).form_url(_site_job(source, url)) == want
+
+
+# Shapes copied from real forms (altrenai on Workable, panynj on Jobvite).
+WORKABLE_LIKE = """
+<form><div><span><strong>*</strong></span><span id="q_label"><strong>Do you have the right to work in the UK?</strong></span>
+ <div><fieldset role="radiogroup" aria-labelledby="q_label">
+  <div role="radio" aria-checked="false" tabindex="0"><label><input aria-required="true" required aria-hidden="true"
+    type="radio" name="QA_1" value="true" style="display:none"><div><span>YES</span></div></label></div>
+  <div role="radio" aria-checked="false"><label><input aria-required="true" required aria-hidden="true"
+    type="radio" name="QA_1" value="false" style="display:none"><div><span>NO</span></div></label></div>
+ </fieldset></div></div>
+ <div><span id="g_label">Expected graduation date?</span><div role="group" aria-labelledby="g_label">
+  <label><div role="checkbox" aria-checked="false" tabindex="0"><i>&nbsp;</i><input aria-hidden="true" required type="checkbox" name="67" style="display:none"></div><span>Spring 2027</span></label>
+  <label><div role="checkbox" aria-checked="false" tabindex="0"><i>&nbsp;</i><input aria-hidden="true" required type="checkbox" name="68" style="display:none"></div><span>Fall 2027</span></label>
+ </div></div></form>"""
+
+JOBVITE_LIKE = """
+<h3 id="jv-resume-header">Add Resume*</h3>
+<button type="button" attachment-label="Resume" aria-required="true">Select</button>
+<button type="button" attachment-label="Cover Letter">Add Cover Letter</button>
+<form><fieldset><legend>What is your race? Select one or more.<span>*</span></legend>
+ <label><i role="checkbox" tabindex="0">o</i><input type="checkbox" name="r" id="r-0" style="display:none"> Asian- A person from Asia</label>
+ <label><i role="checkbox" tabindex="0">o</i><input type="checkbox" name="r" id="r-1" style="display:none"> I do not wish to self-identify</label>
+</fieldset></form>
+<div style="display:none"><label for="file-input-0"><span>File</span></label><input type="file" id="file-input-0">
+ <label for="jv-paste-resume-textarea0">Type or paste your Resume here</label><textarea id="jv-paste-resume-textarea0"></textarea></div>
+<div style="display:none"><label for="file-input-1"><span>File</span></label><input type="file" id="file-input-1">
+ <label for="jv-paste-resume-textarea1">Type or paste your Cover Letter here</label><textarea id="jv-paste-resume-textarea1"></textarea></div>
+<div style="display:none"><input type="file" id="file-input-2"></div>"""
+
+
+def test_workable_styled_radios(browser):
+    page, fields = _scan(browser, WORKABLE_LIKE)
+    q = fields["Do you have the right to work in the UK?"]
+    assert q.kind == "radio" and q.required and q.options == ["YES", "NO"]
+    fill.fill(page, q, "No")
+    assert scan.read_values(page)[q.aa] == ["NO"]
+    grad = fields["Expected graduation date?"]  # one question, though each checkbox has its own name
+    assert grad.kind == "checkboxes" and grad.required and grad.options == ["Spring 2027", "Fall 2027"]
+    fill.fill(page, grad, ["Fall 2027"])
+    assert scan.read_values(page)[grad.aa] == ["Fall 2027"]
+    page.close()
+
+
+def test_jobvite_checkboxes_and_uploads(browser):
+    page, _ = _scan(browser, JOBVITE_LIKE)
+    fields = scan.scan(page)
+    sites.ADAPTERS["jobvite"].enrich(None, fields, page)
+    by = {f.label: f for f in fields}
+    assert by["Resume"].id == "file-input-0" and by["Resume"].required
+    assert by["Cover Letter"].id == "file-input-1" and not by["Cover Letter"].required
+    assert len([f for f in fields if f.kind == "file"]) == 2  # the nameless one is dropped
+    race = by["What is your race? Select one or more."]
+    assert race.kind == "checkboxes" and race.required and len(race.options) == 2
+    fill.fill(page, race, ["I do not wish to self-identify"])
+    assert scan.read_values(page)[race.aa] and page.is_checked("#r-1")
+    assert not page.is_checked("#r-0")
+    page.close()
+
+
+def test_covered_option_is_ticked_without_clicking_the_cover(browser):
+    page = browser.new_page()
+    page.set_content("""<div><h4>Pick one</h4><label><input type="radio" name="x" value="a">Aa</label><label><input type="radio" name="x" value="b">Bb</label></div>
+      <div onclick="document.title='clicked'" style="position:fixed;inset:0;background:#fff">Cookies</div>""")
+    f = scan.scan(page)[0]
+    fill.fill(page, f, "Bb")
+    assert scan.read_values(page)[f.aa] == ["Bb"] and page.title() != "clicked"
+    page.close()
+
+
+def test_hidden_options_stay_out(browser):
+    _, fields = _scan(browser, '<div style="display:none"><label><input type="radio" name="x">A</label>'
+                               '<label><input type="radio" name="x">B</label></div><label for="n">Name</label><input id="n">')
+    assert list(fields) == ["Name"]
+
+
+def test_jobvite_consent_is_left_to_the_user(browser):
+    ctx = browser.new_context()
+    page = ctx.new_page()
+    page.set_content('<h1>Privacy consent</h1><button onclick="document.title=\'agreed\'">I agree</button>')
+    assert sites.ADAPTERS["jobvite"].prepare(ctx, page) is page and page.title() != "agreed"
+    ctx.close()
+
+
+def test_smartrecruiters_opens_form_but_never_signs_in(browser):
+    ctx = browser.new_context()
+    page = ctx.new_page()
+    page.set_content("""<a class="js-smartr-oneclick" onclick="document.title='signin'">Apply with SmartR</a>
+      <a class="js-oneclick" style="display:none">I'm interested</a>
+      <a class="js-oneclick" onclick="document.title='form'">I'm interested</a>""")
+    sites.ADAPTERS["smartrecruiters"].prepare(ctx, page)
+    assert page.title() == "form"
+    ctx.close()
+
+
+def test_datadome_is_a_challenge(browser):
+    ctx = browser.new_context()
+    ctx.route("**/*", lambda r: r.fulfill(body="", content_type="text/html"))  # no network
+    page = ctx.new_page()
+    page.set_content('<label for="a">Name</label><input id="a">')
+    assert not sites.is_challenge(page)
+    page.set_content('<iframe src="https://geo.captcha-delivery.com/captcha/?x=1"></iframe>')
+    assert sites.is_challenge(page)
+    ctx.close()
 
 
 POSTING = """<html><body>

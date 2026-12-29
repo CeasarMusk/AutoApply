@@ -215,7 +215,7 @@ def apply_one(job: Job, *, dry_run: bool = False, no_ai: bool = False, no_tailor
               headless: bool = False, ask_external: bool = False) -> str:
     """Fill one application. Returns "applied", "not_submitted", "dry_run" or "error:<why>".
 
-    Every site is filled (Greenhouse/Lever/Ashby fully, others best effort via apply.sites);
+    Every site is filled (Greenhouse/Lever/Ashby/Workable/Jobvite fully, others best effort via apply.sites);
     ask_external is kept for callers like `queue run` and currently has no effect.
     """
     site = sites.for_job(job)

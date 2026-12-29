@@ -27,7 +27,7 @@ in a Playwright browser. The user reviews and clicks Submit; the program never s
 - `jobs/`: `queue.py` apply queue (`QueueItem` table; sources last/saved/all, orders match/recent; `search` saves its matches to `last_search.json`), `search.py` filters, `rank.py` local 0-100 match score (no AI), `profile.py` one cached AI call → search profile, `presets.py` search menu
 - `resume/`: `importer.py` (file → MasterResume via Claude), `store.py` (YAML + id assignment), `builder.py` (menu editor), `github.py` (profile → projects: basic = README summary/features, deep = languages + manifests + AI bullets checked with `tailor.check_rewrite` against the repo text), `validate.py`, `review.py`, `tailor.py` (AI picks by id + rewrite guard), `render.py` (Jinja HTML → PDF via Chromium, fits one page)
 - `apply/`: `scan.py` (JS form scanner → `Field`s; Greenhouse API enrichment), `fill.py` (fills one field per kind), `answers.py` (standard question keys, `AnswerStore`, `match_option`, `to_iso_date`), `runner.py` (`Applier`: plan → draft essays → ask unknowns → fill → summary → learn edits), `essay.py`
-  - `apply/sites/`: per-site adapters (`for_job`): form URL, `prepare` (cookie banner, click "Apply"), `enrich`, `step_signature`. Greenhouse/Lever/Ashby are full support; every other site runs the generic adapter (best effort). `runner.wait_for_user` re-scans automatically when the step/URL/tab changes.
+  - `apply/sites/`: per-site adapters (`for_job`): form URL, `prepare` (cookie banner, click "Apply"), `enrich`, `step_signature`. Greenhouse/Lever/Ashby/Workable/Jobvite are full support; SmartRecruiters has an adapter but is best effort; every other site runs the generic adapter (best effort). `runner.wait_for_user` re-scans automatically when the step/URL/tab changes.
 
 ## Rules
 - Never click Submit or press Enter in form inputs (Enter can submit). The user submits. Adapters may click "Apply"-type links to reach a form, never Submit / Create Account / sign-in, and never touch bot checks (CAPTCHA, Cloudflare). Password fields are never scanned; honeypot fields are dropped.
@@ -42,5 +42,8 @@ in a Playwright browser. The user reviews and clicks Submit; the program never s
 ## Gotchas learned on real forms
 - Ashby: inputs may have no id/name; multi-select checkboxes each get their own `name` (grouped by `-labeled-checkbox-N` id); required shown only via CSS; resume parsing can blank fields late (runner refills cleared fields).
 - Lever: parses the uploaded resume and overwrites fields → uploads happen first, then `fill.wait_until_idle`.
+- Workable: the real radio/checkbox is `aria-hidden` inside a `[role=radio]`/`[role=checkbox]` box; click the box, and wait for the re-render (`fill._check`; never force clicks, they can hit a cookie banner). Address is pre-filled with the site's guess.
+- Jobvite: upload inputs sit in a detached popup named by a hidden "paste your X here" label (`Jobvite.enrich`); the consent page is the user's to accept.
+- SmartRecruiters: the form opens from an `<a>` without href, behind a DataDome check that blocks headless runs.
 - Location fields need real keystrokes + picking a suggestion (`fill._type_place`).
 - "Authorized to work *without* sponsorship" is a separate key from "require sponsorship" (opposite meaning).

@@ -8,7 +8,7 @@ resumes and cover letters. You stay in the loop: the browser fills the form, you
 - [x] Interactive console (`autoapply` with no arguments)
 - [x] Job search: Greenhouse, Lever, Ashby, SmartRecruiters, Workable, BambooHR, Workday, Oracle boards
 - [x] Offline list of ~15,000 US internships / new-grad roles from [Keryx](https://github.com/GodlyDonuts/keryx)
-- [x] Apply: fills Greenhouse / Lever / Ashby forms; you review and click Submit
+- [x] Apply: fills Greenhouse / Lever / Ashby / Workable / Jobvite forms (best effort on other sites); you review and click Submit
 - [x] Aggregator sources (Remote OK, Keryx)
 - [x] Local AI via Ollama
 - [ ] Fit scoring
@@ -77,8 +77,8 @@ skipped), and any board fetched in the last `CACHE` minutes (default 15) is read
 rather than downloaded whole. Listings that arrive without a description (Keryx, Workday) get it
 fetched once, when you open, tailor or apply to the job.
 
-Only Greenhouse, Lever and Ashby forms are auto-filled; for other boards `apply` opens the posting in
-your browser.
+Greenhouse, Lever, Ashby, Workable and Jobvite forms are fully supported. On other sites `apply` fills
+what it recognizes and you finish the rest in the browser.
 
 | Command | What it does |
 |---|---|

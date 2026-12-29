@@ -9,7 +9,7 @@ The SimplifyJobs GitHub lists (internships + new grad) have ~8,000 active postin
 | Greenhouse / Lever / Ashby | ~2,000 | Full support |
 | Workday | ~2,300 | Best effort: stops at sign-in (Phase 4) |
 | iCIMS | ~700 | Best effort: stops at sign-in (Phase 5) |
-| SmartRecruiters / Workable / Jobvite | ~400 | Best effort; Workable already fills well (Phase 3) |
+| SmartRecruiters / Workable / Jobvite | ~400 | Workable and Jobvite full; SmartRecruiters best effort, needs you at its bot check (Phase 3) |
 | Company career sites, Oracle, Taleo, SuccessFactors, Pinpoint… | ~2,800 | Best effort (Phase 6) |
 
 Rule for every phase: **AutoApply never clicks Submit, Create Account or sign-in, and never touches bot
@@ -41,14 +41,18 @@ checks.** It may click "Apply"-type links to reach a form. Password fields are n
 Dry-run results: Workable filled almost completely. Workday and iCIMS reach sign-in with the email filled.
 A Gusto-hosted company page stops at Cloudflare's human check.
 
-## Phase 3: Single-page ATS adapters (SmartRecruiters, Workable, Jobvite)
+## Phase 3: Single-page ATS adapters (SmartRecruiters, Workable, Jobvite): Workable and Jobvite done, one check left
 
-- `sites/smartrecruiters.py`, `workable.py`, `jobvite.py`: form URL rules (SmartRecruiters `…/apply`,
-  Workable `…/apply/`).
-- Support their custom dropdowns in `fill.py` if `_combobox_pick` misses them.
-- Handle forms that parse the uploaded resume and overwrite fields: upload first, then
-  `fill.wait_until_idle` (same as Lever).
-- Mark them full support once 3 real dry runs each come back with no failed fields.
+Adapters are in `apply/sites/__init__.py`. Full support needs 3 real runs with no failed fields. Results (2026-12-29):
+
+- **Workable: full support.** 4 companies dry-run with no failed fields. Its styled radios and multi-select
+  checkboxes are scanned and ticked. It pre-fills Address with its own guess, so check that field.
+- **Jobvite: full support.** 3 companies' first pages dry-run with no failed fields, and the user ran a 3-page form
+  that filled well past "Next". Some companies show a consent page first (the user accepts it).
+- **SmartRecruiters: best effort.** `/apply` only shows the posting, so the adapter clicks the posting's button. The
+  form is behind a DataDome bot check, which blocks headless dry runs.
+  - [ ] Left: a normal run where the user solves the check. If the form uses shadow DOM (`spl-*` components),
+    `scan.py` / `fill.py` need to look inside shadow roots.
 
 ## Phase 4: Workday (largest share)
 
