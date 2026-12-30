@@ -7,6 +7,7 @@ clean labels and the options of the custom dropdowns.
 
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass, field
 
@@ -14,7 +15,8 @@ import httpx
 
 from ..sources.base import USER_AGENT
 
-KINDS = ("text", "textarea", "select", "combobox", "date", "monthyear", "radio", "checkboxes", "checkbox", "yesno", "file")
+KINDS = ("text", "textarea", "select", "combobox", "date", "monthyear", "radio", "checkboxes", "checkbox", "yesno", "file",
+         "listbox", "prompt", "dateparts")  # the last three: Workday widgets, found by sites/workday.py
 
 
 @dataclass
@@ -28,6 +30,7 @@ class Field:
     name: str | None = None
     id: str | None = None
     frame: int = 0  # index into page.frames
+    entry: str | None = None  # "work 2": belongs to a repeated resume entry, not a general question
 
     @property
     def is_essay(self) -> bool:
@@ -78,6 +81,7 @@ SCAN_JS = r"""
     return isVisible(c) || isStyledOption(c) || (!!l && isVisible(l));
   };
   const isControl = c => {
+    if (c.hasAttribute('data-aa-skip')) return false;  // part of a widget the site adapter handles
     const t = (c.type || '').toLowerCase();
     if (['hidden', 'submit', 'button', 'image', 'reset', 'search', 'password'].includes(t)) return false;  // passwords: never read or saved
     if (/recaptcha|captcha/i.test((c.name || '') + (c.id || '') + (c.className || ''))) return false;
@@ -219,7 +223,7 @@ SCAN_JS = r"""
       }
     }
     if (!members.some(isOptionVisible)) continue;
-    members.forEach((m, i) => mark(m, id, i));
+    members.forEach((m, i) => { m.removeAttribute('data-aa-opt'); mark(m, id, members.length > 1 ? i : undefined); });
     const isRadio = members[0].type === 'radio';
     if (members.length === 1) {
       const raw = optLabel(members[0]) || labelFor(members[0]);
@@ -243,12 +247,21 @@ SCAN_JS = r"""
 
 READ_JS = r"""
 () => {
-  const out = {}, monthYear = {};
+  if (window.__aaRetag) window.__aaRetag();  // Workday rebuilds fields once filled, losing our tags
+  const out = {}, monthYear = {}, dateParts = {};
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
   for (const el of document.querySelectorAll('[data-aa]')) {
     const id = el.getAttribute('data-aa');
     const opt = el.getAttribute('data-aa-opt');
     const t = (el.type || '').toLowerCase();
+    const kind = el.getAttribute('data-aa-kind');
+    if (kind === 'listbox') { const v = clean(el.innerText); out[id] = /^select one\b/i.test(v) ? '' : v; continue; }
+    if (kind === 'prompt') {
+      const box = el.closest('[data-automation-id=multiSelectContainer], [data-automation-id^=formField]');
+      out[id] = box ? Array.from(box.querySelectorAll('[data-automation-id=selectedItem]')).map(s => clean(s.innerText)).filter(Boolean).join(' | ') : '';
+      continue;
+    }
+    if (kind === 'dateparts') { (dateParts[id] = dateParts[id] || {})[el.getAttribute('data-aa-part')] = clean(el.value); continue; }
     if (opt !== null && el.tagName === 'SELECT') {  // month/year pair -> "March 2023"
       (monthYear[id] = monthYear[id] || ['', ''])[+opt] = el.value !== '' ? clean(el.options[el.selectedIndex].text) : '';
       continue;
@@ -280,9 +293,19 @@ READ_JS = r"""
     if (!(id in out)) out[id] = el.value || '';
   }
   for (const [id, parts] of Object.entries(monthYear)) out[id] = parts.filter(Boolean).join(' ');
+  for (const [id, p] of Object.entries(dateParts)) out[id] = [p.month, p.day, p.year].filter(Boolean).join('/');
   return out;
 }
 """
+
+
+_scans = itertools.count(1)
+
+
+def tag_prefix(what: str) -> str:
+    """Field tags are never reused: with the same numbers on every page of a form, one page's values were
+    read as another page's answers ("Prefix: Mr." got saved as the email)."""
+    return f"{what}-{next(_scans)}-"
 
 
 def scan(page) -> list[Field]:
@@ -292,7 +315,7 @@ def scan(page) -> list[Field]:
         if i and ("captcha" in frame.url or frame.url in ("about:blank", "")):
             continue
         try:
-            raw = frame.evaluate(SCAN_JS, f"aa{i}-")
+            raw = frame.evaluate(SCAN_JS, tag_prefix(f"aa{i}"))
         except Exception:
             continue
         for r in raw:
@@ -317,6 +340,53 @@ def read_values(page) -> dict[str, object]:
     return values
 
 
+# Long lists only build the rows in view (Workday), so read them by scrolling from top to bottom.
+# With a target: stop with that row in view instead.
+SCROLL_JS = r"""
+async (target) => {
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const rows = () => {
+    const find = s => [...document.querySelectorAll(s)].filter(e => vis(e) && !e.closest('[data-automation-id=multiSelectContainer], [data-automation-id=selectedItem]'));
+    const own = find('[data-automation-id=promptOption]');
+    return own.length ? own : find('[role=option]');
+  };
+  const text = e => (e.innerText || '').trim();
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  let first = rows()[0], box = null;
+  for (let n = first && first.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement)
+    if (n.scrollHeight > n.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(n).overflowY)) { box = n; break; }
+  const seen = new Set(), t0 = Date.now();
+  if (box && box.scrollTop) { box.scrollTop = 0; await sleep(120); }
+  while (true) {
+    for (const e of rows()) {
+      const t = text(e);
+      if (target !== null && t === target) { e.scrollIntoView({ block: 'nearest' }); await sleep(80); return [t]; }
+      if (t) seen.add(t);
+    }
+    if (!box || Date.now() - t0 > 30000 || seen.size > 5000) break;
+    const at = box.scrollTop, size = box.scrollHeight;
+    box.scrollTop = at + Math.max(40, box.clientHeight * 0.8);
+    await sleep(60);
+    if (box.scrollTop <= at + 1) {  // the bottom, unless more rows are still loading
+      for (let i = 0; i < 6 && box.scrollHeight <= size; i++) await sleep(100);
+      if (box.scrollHeight <= size) break;
+    }
+  }
+  return target === null ? [...seen] : [];
+}
+"""
+
+
+def all_options(frame) -> list[str]:
+    """Every option of the open list, including the ones you'd have to scroll to."""
+    return frame.evaluate(SCROLL_JS, None)
+
+
+def show_option(frame, text: str) -> bool:
+    """Scroll the open list until this option is on screen."""
+    return bool(frame.evaluate(SCROLL_JS, text))
+
+
 def load_combobox_options(page, f: Field) -> None:
     """Custom dropdowns only render their options when opened."""
     if f.options:
@@ -324,9 +394,14 @@ def load_combobox_options(page, f: Field) -> None:
     frame = page.frames[f.frame]
     loc = frame.locator(f'[data-aa="{f.aa}"]').first
     try:
+        if f.kind == "listbox" and not re.match(r"select one\b", loc.inner_text().strip(), re.I):
+            return  # already answered
         loc.click(timeout=3000)
         frame.wait_for_timeout(400)
         f.options = _open_options(frame, loc)[:400]
+        if f.kind == "listbox" and f.options:
+            f.options = list(dict.fromkeys([*f.options, *all_options(frame)]))
+        f.options = [o for o in f.options if f.kind != "listbox" or not re.match(r"select one\b", o, re.I)]
         loc.press("Escape")
     except Exception:
         pass

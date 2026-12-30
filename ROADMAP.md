@@ -7,7 +7,7 @@ The SimplifyJobs GitHub lists (internships + new grad) have ~8,000 active postin
 | Site | Active postings | Status |
 |---|---|---|
 | Greenhouse / Lever / Ashby | ~2,000 | Full support |
-| Workday | ~2,300 | Best effort: stops at sign-in (Phase 4) |
+| Workday | ~2,300 | Built, not yet verified past sign-in (Phase 4) |
 | iCIMS | ~700 | Best effort: stops at sign-in (Phase 5) |
 | SmartRecruiters / Workable / Jobvite | ~400 | Workable and Jobvite full; SmartRecruiters blocks the automated browser (Phase 3) |
 | Company career sites, Oracle, Taleo, SuccessFactors, Pinpoint… | ~2,800 | Best effort (Phase 6) |
@@ -54,7 +54,16 @@ Adapters are in `apply/sites/__init__.py`. Full support needs 3 real runs with n
   answered "access is temporarily restricted" after the user solved the captcha. AutoApply doesn't work around bot
   checks, so it points the user to their normal browser. The form itself has never been seen, so filling is untested.
 
-## Phase 4: Workday (largest share)
+## Phase 4: Workday (largest share): built, needs real runs
+
+Built 2026-12-30: `apply/accounts.py`, `apply/sites/workday.py`, `accounts` commands, tests on local pages.
+A real signed-in run (Unisys, 2026-12-30) got through the bot check and reached My Experience. Its markup led to fixes
+for search boxes, skills and the resume upload. Left to do:
+- Run it again to confirm those fixes, and carry on to Review: Application Questions, Voluntary Disclosures and Self
+  Identify are unverified. Then 2 more employers with no failed fields → full support.
+- Cloudflare blocks invisible (dry-run) browsers, so test with a visible one.
+
+Original plan:
 
 Every company's Workday site uses the same `data-automation-id` markup, so one adapter covers all ~2,300 postings.
 

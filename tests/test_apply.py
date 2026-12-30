@@ -347,6 +347,40 @@ def test_scan_and_fill_month_year_selects_and_consent(browser):
     page.close()
 
 
+def test_pages_never_share_field_tags(browser):
+    """Page 1's Email and page 2's Prefix once had the same tag, so "Mr." was saved as the email."""
+    page, first = _scan(browser, "<label for=a>Email</label><input id=a>")
+    page.set_content("<label for=p>Prefix</label><input id=p value='Mr.'>")
+    scan.scan(page)
+    assert first["Email"].aa not in scan.read_values(page)
+    page.close()
+
+
+def test_email_answer_must_be_an_email():
+    st = AnswerStore({"standard": {"email": "Mr."}})
+    assert st.lookup("Email Address") is None
+    st.remember("Email", "alex@example.com")
+    st.remember("Email", "Mr.")
+    assert st.lookup("Email Address")[0] == "alex@example.com"
+
+
+def test_single_checkbox_is_ticked_and_read_back(browser):
+    page, fields = _scan(browser, "<form><input id=w type=checkbox><label for=w>I work here</label></form>")
+    f = fields["I work here"]
+    assert f.kind == "checkbox" and scan.read_values(page)[f.aa] == ""
+    fill.fill(page, f, "Yes")
+    assert page.is_checked("#w") and scan.read_values(page)[f.aa] == "Yes"
+    page.close()
+
+
+def test_yes_no_sentence_matches_longer_option():
+    cc305 = ["Yes, I have a disability, or have had one in the past",
+             "No, I do not have a disability and have not had one in the past", "I do not want to answer"]
+    assert match_option("No, I don't have a disability", cc305) == 1
+    assert match_option("Yes, I have a disability", cc305) == 0
+    assert match_option("No, never", ["No, not yet", "No, and I won't", "Yes"]) is None
+
+
 def test_to_iso_date_and_degree_matching():
     from autoapply.apply.answers import to_iso_date
 
@@ -400,7 +434,7 @@ def _site_job(source, url, slug="simplify", ext="1"):
 def test_for_job_routes_by_source_then_url():
     assert sites.for_job(_site_job("lever", "https://jobs.lever.co/a/1/apply")).name == "lever"
     wd = sites.for_job(_site_job("workday", "https://acme.wd5.myworkdayjobs.com/x"))
-    assert wd.name == "generic" and wd.label == "Workday" and not wd.full_support
+    assert wd.name == "workday" and wd.label == "Workday" and not wd.full_support
     # Remote OK job whose apply link goes to an Ashby board uses the Ashby adapter
     assert sites.for_job(_site_job("remoteok", "https://jobs.ashbyhq.com/acme/1")).name == "ashby"
     assert sites.describe("greenhouse") == ("Greenhouse", True)

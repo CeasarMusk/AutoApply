@@ -126,6 +126,8 @@ outlined in orange.
 | `apply [id] --dry-run` | Fill it in an invisible browser, show every answer + a screenshot, submit nothing |
 | `apply [id] --no-tailor` | Upload your original resume instead of a tailored one |
 | `tailor [id] [--preview] [--redo]` | Make a one-page resume tailored to the job; `--preview` opens the PDF |
+| `accounts list` / `accounts show <site>` | Workday logins, one per employer. AutoApply generates the password and keeps it in your system keyring; you click Create Account / Sign In |
+| `accounts set <link>` / `accounts forget <site>` | Save a login you already have / delete a saved one |
 | `answers setup` | Answer the usual questions up front (work auth, sponsorship, EEO, how you heard…) |
 | `answers list` / `answers set <key> <value>` / `answers forget <key or #>` | Manage saved answers |
 

@@ -79,3 +79,15 @@ def no_request_spacing(monkeypatch):
     from autoapply.sources import base
 
     monkeypatch.setattr(base, "MIN_INTERVAL_S", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def fake_keyring(monkeypatch):
+    """Tests never touch the real system keyring."""
+    import keyring
+
+    ring: dict = {}
+    monkeypatch.setattr(keyring, "get_password", lambda service, user: ring.get((service, user)))
+    monkeypatch.setattr(keyring, "set_password", lambda service, user, pw: ring.__setitem__((service, user), pw))
+    monkeypatch.setattr(keyring, "delete_password", lambda service, user: ring.pop((service, user), None))
+    return ring

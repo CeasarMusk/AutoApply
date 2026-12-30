@@ -450,3 +450,7 @@ cli_queue.register(app)
 from . import cli_ai  # noqa: E402
 
 cli_ai.register(app)
+
+from . import cli_accounts  # noqa: E402
+
+cli_accounts.register(app)

@@ -25,7 +25,7 @@ STANDARD: list[tuple[str, str, str]] = [
     ("last_name", "Last name", r"^(legal )?last name|family name|surname"),
     ("full_name", "Full name", r"^(full |legal |full legal )?name$|^your name$|^full (legal )?name"),
     ("email", "Email", r"\be ?mail\b"),
-    ("phone", "Phone", r"\bphone\b|mobile number"),
+    ("phone", "Phone", r"^(?!.*\b(extension|ext|device|type|code)\b).*(\bphone\b|mobile number)"),
     ("whatsapp_consent", "Do you consent to receiving WhatsApp messages?", r"whatsapp"),
     ("sms_consent", "Do you consent to receiving SMS / text messages?", r"\bsms\b|text messag"),
     ("linkedin", "LinkedIn URL", r"linkedin"),
@@ -79,6 +79,11 @@ YES = {"yes", "y", "true", "i am", "i do"}
 NO = {"no", "n", "false", "i am not", "i do not"}
 SYNONYMS = {"us": "united states", "usa": "united states", "u s": "united states", "u s a": "united states",
             "united states of america": "united states", "uk": "united kingdom"}
+
+
+def plausible(key: str | None, value) -> bool:
+    """Whether a value can be an answer to this standard question at all."""
+    return key != "email" or bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", str(value or "").strip()))
 
 
 def normalize(text: str) -> str:
@@ -212,7 +217,15 @@ def match_option(answer: str, options: list[str]) -> int | None:
         s = similarity(str(answer), o)
         if s > best:
             best, best_i = s, i
-    return best_i if best >= 0.5 else None
+    if best >= 0.5:
+        return best_i
+    # "No, I don't have a disability" vs "No, I do not have a disability and have not had one in the past":
+    # when only one option starts with that yes/no, it's the one.
+    if m := re.match(r"\s*(yes|no)\s*,", str(answer), re.I):
+        hits = [i for i, o in enumerate(canon) if re.match(rf"{m[1].lower()}\b", o)]
+        if len(hits) == 1:
+            return hits[0]
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +267,7 @@ class AnswerStore:
         if norm in self.learned:
             return self.learned[norm]["answer"], "saved", norm
         key = standard_key(question)
-        if key and key in self.standard and self.standard[key] not in (None, ""):
+        if key and self.standard.get(key) not in (None, "") and plausible(key, self.standard[key]):
             return self.standard[key], "saved", key
         best, best_key = 0.0, None
         for k, v in self.learned.items():
@@ -268,7 +281,8 @@ class AnswerStore:
     def remember(self, question: str, answer, prefer_standard: bool = True) -> str:
         key = standard_key(question) if prefer_standard else None
         if key:
-            self.standard[key] = answer
+            if plausible(key, answer):
+                self.standard[key] = answer
             return key
         norm = normalize(question)
         self.learned[norm] = {"question": question.strip(), "answer": answer,

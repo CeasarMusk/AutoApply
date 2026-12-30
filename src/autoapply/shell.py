@@ -122,6 +122,10 @@ HELP: list[tuple[str, list[tuple[str, str]]]] = [
         ("answers setup", "Answer the common questions up front (work auth, EEO…)"),
         ("answers list | set <key> <value> | forget <key|#>", "See / change saved answers"),
     ]),
+    ("Accounts", [
+        ("accounts list | show <site>", "Workday logins (one per employer), kept in your system keyring"),
+        ("accounts set <link> | forget <site>", "Save a login you already have / delete a saved one"),
+    ]),
     ("Resume", [
         ("resume import <file.pdf>", "Turn your resume PDF into the master resume"),
         ("resume show", "View the master resume"),

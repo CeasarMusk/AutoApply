@@ -33,6 +33,10 @@ def answers_path() -> Path:
     return home() / "answers.yaml"
 
 
+def accounts_path() -> Path:
+    return home() / "accounts.yaml"
+
+
 def db_path() -> Path:
     return home() / "autoapply.db"
 

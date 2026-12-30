@@ -50,6 +50,8 @@ class Planned:
     key: str | None = None
     note: str = ""
     filled: object = None  # what we actually put in
+    wanted: str = ""  # our answer, when the site has no exact match for it
+    choices: list[str] = field(default_factory=list)  # nothing matched exactly: what the site offers instead
 
     @property
     def needs_user(self) -> bool:
@@ -85,10 +87,12 @@ def saved_transcript(cfg: config.Config | None = None) -> Path | None:
 class Applier:
     def __init__(self, job: Job, resume: MasterResume | None, resume_file: Path, *, interactive: bool = True,
                  use_ai: bool = True, store: AnswerStore | None = None, llm=None,
-                 transcript_file: Path | None = None, ask_optional: bool = True):
+                 transcript_file: Path | None = None, ask_optional: bool = True,
+                 history: MasterResume | None = None):
         self.job = job
         self.ask_optional = ask_optional  # also ask about optional questions with no known answer
         self.resume = resume
+        self.history = history or resume  # jobs and schools, for forms that ask for each one separately
         self.resume_file = resume_file
         self.transcript_file = transcript_file
         self.interactive = interactive
@@ -105,11 +109,13 @@ class Applier:
         """Convert a saved/known answer into something this field accepts, or None."""
         if value is None or value == "":
             return None
-        if f.kind in ("date", "monthyear"):
+        if f.kind in ("date", "monthyear", "dateparts"):
             return to_iso_date(value)
-        if f.kind in ("select", "combobox", "radio", "yesno"):
+        if f.kind == "prompt":  # options only show up as you search
+            return [str(v) for v in value] if isinstance(value, list) else str(value)
+        if f.kind in ("select", "combobox", "listbox", "radio", "yesno"):
             if not f.options:
-                return str(value) if f.kind == "combobox" else None
+                return str(value) if f.kind in ("combobox", "listbox") else None
             vals = value if isinstance(value, list) else [value]
             idx = [match_option(str(v), f.options) for v in vals]
             if any(i is None for i in idx):
@@ -162,9 +168,9 @@ class Applier:
         """What to do with a question we have no answer for: ask you, or leave it blank."""
         return "ask" if f.required or self.ask_optional or key in ASK_IF_OPTIONAL else "skip"
 
-    def plan(self, fields: list[scan.Field], current: dict | None = None) -> list[Planned]:
+    def plan(self, fields: list[scan.Field], current: dict | None = None, known: dict | None = None) -> list[Planned]:
         """Plan every field. Fields that already have a value on the page (filled on an earlier
-        scan, or by you in the browser) are left alone."""
+        scan, or by you in the browser) are left alone. `known`: answers from the site's adapter."""
         plans = []
         for f in fields:
             now = (current or {}).get(f.aa)
@@ -173,6 +179,14 @@ class Applier:
             if now and f.kind != "file":
                 p = Planned(f, now, "page")
                 p.filled = self.filled_before.get(f.label)  # so edits you made in the browser can still be saved
+                plans.append(p)
+            elif f.aa in (known or {}):
+                value = known[f.aa]
+                fitted = str(value) if value is not None and f.kind == "dateparts" else self._fit(f, value)
+                note = f"“{value}” isn't an option here" if value is not None and fitted is None else ""
+                p = Planned(f, fitted, "resume" if fitted is not None else "browser" if f.required else "skip", note=note)
+                if note and f.options:
+                    self._use_choice(p, str(value), f.options)
                 plans.append(p)
             else:
                 plans.append(self.plan_field(f))
@@ -187,7 +201,7 @@ class Applier:
         console.print(f"\n[bold]{esc(f.label)}[/bold]{' [red]*[/red]' if f.required else ''}{hint}")
         if p.note:
             console.print(f"[yellow]{esc(p.note)}[/yellow]")
-        if f.kind in ("select", "combobox", "radio", "yesno") and f.options:
+        if f.kind in ("select", "combobox", "listbox", "radio", "yesno") and f.options:
             if f.multiple:
                 return ask(picker.checkbox("Pick all that apply:", f.options)) or None
             ans = ask(picker.select("Answer:", f.options, pinned=[SKIP]))
@@ -200,6 +214,8 @@ class Applier:
         if f.kind == "file":
             ans = ask(questionary.path("File to upload (blank to skip):"))
             return ans.strip() if ans and ans.strip() else None
+        if f.kind == "prompt":
+            console.print("[dim]The site has its own list for this. Type your answer; if it isn't an exact match, you'll pick from the list.[/dim]")
         default = self.facts.values.get(key or "", "")
         ans = ask(questionary.text("Answer (blank to skip):", default=default, multiline=f.kind == "textarea"))
         return ans.strip() if ans and ans.strip() else None
@@ -217,7 +233,7 @@ class Applier:
                     p.source = "skip"  # you chose to leave it blank
                 continue
             p.value, p.source = value, "you"
-            if p.field.kind in ("date", "monthyear"):
+            if p.field.kind in ("date", "monthyear", "dateparts"):
                 p.value = to_iso_date(value) or value
             if p.field.kind == "file":
                 if p.key == "transcript" and Path(value).expanduser().is_file():
@@ -262,15 +278,70 @@ class Applier:
                 if p.source == "page":
                     continue
                 try:
-                    fill.fill(page, p.field, p.value)
-                    p.filled = p.value
-                    self.filled_before[p.field.label] = p.value
+                    self._fill_one(page, p)
+                except fill.NoMatch as e:
+                    self._use_choice(p, str(p.value), e.options)
+                    if p.source == "saved":
+                        try:
+                            self._fill_one(page, p)
+                            continue
+                        except fill.FillError:
+                            pass
+                    p.note, p.source = str(e), "failed"
+                    p.choices = e.options
                 except fill.FillError as e:
                     p.note = f"couldn't fill: {e}"
                     p.source = "failed"
             if group is files and any(p.filled for p in files):
                 fill.wait_until_idle(page)
         self._refill_cleared(page, plans)
+        fill.highlight(page, [p.field for p in plans if p.needs_user or p.source == "failed"])
+
+    def _fill_one(self, page, p: Planned) -> None:
+        missed = fill.fill(page, p.field, p.value)
+        if missed:
+            p.note = f"not in the site's list: {', '.join(missed)}"
+        p.filled = p.value
+        self.filled_before[p.field.label] = p.value
+
+    @staticmethod
+    def _choice_question(p: Planned, value: str) -> str:
+        return f"{p.field.label.split(': ', 1)[-1]}: closest to “{value}”"
+
+    def _use_choice(self, p: Planned, value: str, options: list[str]) -> None:
+        """The site doesn't offer `value`. Use what you picked instead last time, or have you pick."""
+        saved = self.store.learned.get(normalize(self._choice_question(p, value)))
+        if saved and saved["answer"] in options:
+            p.value, p.source = saved["answer"], "saved"
+        else:
+            p.choices, p.wanted = options, value
+
+    def pick_choices(self, page, plans: list[Planned]) -> None:
+        """Offer the site's own options, in the terminal, where our answer had no exact match."""
+        if not self.interactive:
+            return
+        for p in plans:
+            wanted = p.wanted or str(p.value)
+            for _ in range(4):  # a category can open another list
+                if not p.choices:
+                    break
+                console.print(f"\n[bold]{esc(p.field.label)}[/bold]\n[yellow]{esc(p.note)}. These are the site's options:[/yellow]")
+                ans = ask(picker.select("Pick one:", list(p.choices), pinned=[SKIP]))
+                p.choices = []
+                if ans in (None, SKIP):
+                    break
+                p.value = ans
+                try:
+                    self._fill_one(page, p)
+                except fill.NoMatch as e:
+                    p.note, p.source, p.choices = str(e), "failed", e.options
+                except fill.FillError as e:
+                    p.note, p.source = f"couldn't fill: {e}", "failed"
+                else:
+                    p.note, p.source = "", "you"
+                    q = self._choice_question(p, wanted)
+                    self.store.learned[normalize(q)] = {"question": q, "answer": ans}
+                    self.store.save()
         fill.highlight(page, [p.field for p in plans if p.needs_user or p.source == "failed"])
 
     def _refill_cleared(self, page, plans: list[Planned]) -> None:
@@ -303,6 +374,7 @@ class Applier:
         "resume": ("resume", "green"), "file": ("resume file", "green"), "ai": ("AI draft — review", "cyan"),
         "you": ("you (saved)", "green"), "page": ("already on the form", "dim"), "skip": ("left blank", "dim"), "ask": ("YOU, in the browser", "bold yellow"),
         "essay": ("YOU, in the browser", "bold yellow"), "failed": ("YOU, in the browser", "bold red"),
+        "browser": ("YOU, in the browser", "bold yellow"),
     }
 
     def summary(self, plans: list[Planned]) -> Table:
@@ -332,6 +404,8 @@ class Applier:
             src = Text(label, style=style)
             if p.note and p.source == "failed":
                 src.append(f"\n{p.note[:60]}", style="dim")
+            elif p.note and p.filled is not None and p.field.multiple:
+                text += f"\n({p.note})"
             t.add_row(q, Text(text), src)
         return t
 
@@ -366,7 +440,7 @@ class Applier:
         changes: list[tuple[Planned, object]] = []
         for p in plans:
             f = p.field
-            if f.kind in ("file", "textarea") or p.source == "ai":
+            if f.kind in ("file", "textarea") or p.source in ("ai", "browser") or f.entry:
                 continue
             now = final.get(f.aa)
             if isinstance(now, list):
@@ -379,7 +453,7 @@ class Applier:
                     continue
                 now_val = now
             before = p.filled
-            if f.kind in ("date", "monthyear") and to_iso_date(now_val) == before:
+            if f.kind in ("date", "monthyear", "dateparts") and to_iso_date(now_val) == before:
                 continue  # same date, just shown in the site's format
             b = normalize(", ".join(before)) if isinstance(before, list) else normalize(str(before or ""))
             n = normalize(", ".join(now_val)) if isinstance(now_val, list) else normalize(str(now_val))
@@ -481,9 +555,10 @@ def _cancel_prompt(question) -> None:
         time.sleep(0.05)
 
 
-def _pick_page(ctx, current):
+def _pick_page(ctx, current, site: sites.Site | None = None):
     """Find the tab holding the form. Apply buttons often open the form in a new tab, so check
     every open tab (newest first) and use the first one with form fields."""
+    site = site or sites.Site()
     pages = [p for p in reversed(ctx.pages) if not p.is_closed()]
     if current in pages:  # newest tabs first, then the one we were on
         pages.remove(current)
@@ -491,10 +566,11 @@ def _pick_page(ctx, current):
     for p in pages:
         _settle(p)
         try:
-            fields = scan.scan(p)
+            fields = site.scan(p)
+            found = bool(fields) or site.needs_sign_in(p)
         except Exception:
             continue
-        if fields:
+        if found:
             return p, fields
     fallback = pages[0] if pages else current
     return fallback, []
@@ -502,13 +578,15 @@ def _pick_page(ctx, current):
 
 def run(job: Job, resume: MasterResume | None, resume_file: Path, *, headless: bool = False,
         dry_run: bool = False, use_ai: bool = True, screenshot: Path | None = None,
-        transcript_file: Path | None = None, ask_optional: bool = True) -> Result:
+        transcript_file: Path | None = None, ask_optional: bool = True,
+        history: MasterResume | None = None, markup_dir: Path | None = None) -> Result:
     from playwright.sync_api import sync_playwright
 
     site = sites.for_job(job)
     url = site.form_url(job)
     app = Applier(job, resume, resume_file, interactive=not dry_run, use_ai=use_ai,
-                  transcript_file=transcript_file, ask_optional=ask_optional)
+                  transcript_file=transcript_file, ask_optional=ask_optional, history=history)
+    fill.trace = [] if markup_dir else None
     result = Result(url=url)
     profile_dir = config.home() / "browser"
     profile_dir.mkdir(parents=True, exist_ok=True)
@@ -532,20 +610,26 @@ def run(job: Job, resume: MasterResume | None, resume_file: Path, *, headless: b
             while True:
                 with console.status("Reading the form…"):
                     if rescan:
-                        page, fields = _pick_page(ctx, page)
-                        # With no fields (a sign-in or confirmation page) there's nothing to fill: keep waiting.
-                        if fields:
+                        page, fields = _pick_page(ctx, page, site)
+                        # With no fields (a confirmation page) there's nothing to fill: keep waiting.
+                        if fields or site.needs_sign_in(page):
                             try:
                                 page.bring_to_front()
                             except Exception:
                                 pass
+                    sign_in = site.sign_in(page, app, dry_run)
+                    if sign_in:
+                        fields = []
                     else:
-                        fields = scan.scan(page)
+                        site.before_scan(page, app.history)
+                        fields = site.scan(page)
                     site.enrich(job, fields, page)
                     for f in fields:
-                        if f.kind == "combobox" and not f.options:
+                        if f.kind in ("combobox", "listbox") and not f.options:
                             scan.load_combobox_options(page, f)
-                if fields or not auto:
+                if sign_in:
+                    console.print(f"[bold yellow]{esc(sign_in)}[/bold yellow]")
+                elif fields or not auto:
                     if not fields:
                         console.print("[yellow]" + (
                             "The site is checking that you're human. Solve it in the browser. If it still blocks you, "
@@ -556,20 +640,30 @@ def run(job: Job, resume: MasterResume | None, resume_file: Path, *, headless: b
                     if plans:
                         steps.append((plans, dict(captured)))
                         captured.clear()
-                    plans = app.plan(fields, scan.read_values(page))
+                    current = scan.read_values(page)
+                    plans = app.plan(fields, current, site.known_values(fields, current, app))
                     app.draft_essays(plans)
                     app.ask_unknowns(plans)
                     with console.status("Filling in the form…"):
                         app.fill_all(page, plans)
+                    app.pick_choices(page, plans)
                     result.plans = [p for st, _ in steps for p in st] + plans
                     console.print(app.summary(plans))
+
+                if markup_dir:
+                    try:
+                        sites.workday.save_trace(markup_dir, fill.trace)
+                        sites.workday.save_markup(page, markup_dir, site.step_signature(page).split("|")[1], resume)
+                        console.print(f"[dim]Page structure saved in {esc(str(markup_dir))}[/dim]")
+                    except Exception as e:
+                        console.print(f"[yellow]Couldn't save the page structure: {esc(type(e).__name__)}[/yellow]")
 
                 if dry_run:
                     if screenshot:
                         page.screenshot(path=str(screenshot), full_page=True)
                     return result
 
-                if fields or not auto:
+                if not sign_in and (fields or not auto):
                     todo = sum(1 for p in plans if p.needs_user or p.source == "failed")
                     console.print(
                         ("[bold yellow]" + f"{todo} field(s) outlined in orange need you. " + "[/bold yellow]" if todo else "")

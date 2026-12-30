@@ -132,6 +132,26 @@ def make_tailored(job: Job, master, *, redo: bool = False) -> Path | None:
     return pdf
 
 
+def work_history(master, resume_file: Path):
+    """The resume for forms that ask for each job and skill separately: every role in the master resume, worded
+    as on the tailored resume where that one is being uploaded and includes the role, and its skills."""
+    from .resume import tailor
+
+    meta = resume_file.parent / "tailored.yaml"
+    if master is None or not meta.exists():
+        return master
+    try:
+        short = tailor.Tailored.from_yaml(meta.read_text()).resume
+        tailored = {e.id: e.bullets for e in short.experience if e.id and e.bullets}
+    except Exception:
+        return master
+    out = master.model_copy(deep=True)
+    for e in out.experience:
+        e.bullets = tailored.get(e.id, e.bullets)
+    out.skills = short.skills or out.skills
+    return out
+
+
 def _preview(pdf: Path) -> None:
     console.print(f"[dim]Opening {esc(str(pdf))}[/dim]")
     typer.launch(str(pdf))
@@ -192,6 +212,8 @@ def apply(
     no_ai: bool = typer.Option(False, "--no-ai", help="Don't draft open-ended answers with AI."),
     no_tailor: bool = typer.Option(False, "--no-tailor", help="Upload your original resume instead of a tailored one."),
     headless: bool = typer.Option(False, "--headless", hidden=True, help="Run the browser invisibly (testing)."),
+    save_markup: bool = typer.Option(False, "--save-markup", hidden=True,
+                                     help="Save each page's structure, without your answers, to improve the filler."),
 ) -> None:
     """Open a job's application, fill it from your resume and saved answers, and let you submit it."""
     with db.session() as s:
@@ -201,7 +223,7 @@ def apply(
     if job.status == "applied" and not dry_run and not questionary.confirm(
             "You already applied to this one. Open it anyway?", default=False).ask():
         return
-    outcome = apply_one(job, dry_run=dry_run, no_ai=no_ai, no_tailor=no_tailor, headless=headless)
+    outcome = apply_one(job, dry_run=dry_run, no_ai=no_ai, no_tailor=no_tailor, headless=headless, save_markup=save_markup)
     if outcome.startswith("error:"):
         _fail(outcome.removeprefix("error:"))
 
@@ -212,7 +234,7 @@ def mark_applied_externally(job: Job) -> None:
 
 
 def apply_one(job: Job, *, dry_run: bool = False, no_ai: bool = False, no_tailor: bool = False,
-              headless: bool = False, ask_external: bool = False) -> str:
+              headless: bool = False, ask_external: bool = False, save_markup: bool = False) -> str:
     """Fill one application. Returns "applied", "not_submitted", "dry_run" or "error:<why>".
 
     Every site is filled (Greenhouse/Lever/Ashby/Workable/Jobvite fully, others best effort via apply.sites);
@@ -239,7 +261,9 @@ def apply_one(job: Job, *, dry_run: bool = False, no_ai: bool = False, no_tailor
     try:
         result = runner.run(job, resume, resume_file, dry_run=dry_run, headless=headless,
                             use_ai=cfg.ai_essays and not no_ai, screenshot=shot,
-                            transcript_file=runner.saved_transcript(cfg), ask_optional=cfg.ask_optional)
+                            transcript_file=runner.saved_transcript(cfg), ask_optional=cfg.ask_optional,
+                            history=work_history(resume, resume_file),
+                            markup_dir=config.output_dir() / f"markup-{job.id}" if save_markup else None)
     except Exception as e:
         msg = str(e).splitlines()[0] if str(e) else type(e).__name__
         if "Executable doesn't exist" in msg or "playwright install" in msg:

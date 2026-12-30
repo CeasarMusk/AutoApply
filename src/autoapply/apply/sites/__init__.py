@@ -52,6 +52,22 @@ class Site:
     def enrich(self, job: Job, fields: list[scan.Field], page=None) -> None:
         """Add details the page doesn't show (e.g. Greenhouse's question API)."""
 
+    def sign_in(self, page, app, dry_run: bool = False) -> str | None:
+        """On a sign-in page this adapter handles: fill it and return what to tell the user."""
+
+    def needs_sign_in(self, page) -> bool:
+        return False
+
+    def before_scan(self, page, resume) -> None:
+        """Get the page ready to scan, e.g. add an empty entry per job on the resume."""
+
+    def scan(self, page) -> list[scan.Field]:
+        return scan.scan(page)
+
+    def known_values(self, fields: list[scan.Field], current: dict, app) -> dict[str, object]:
+        """Answers only this site can work out, by field. None: leave it to the user, don't ask."""
+        return {}
+
     def step_signature(self, page) -> str:
         """Changes when the form moves to another step/page. Filling fields must not change it."""
         try:
@@ -63,7 +79,7 @@ class Site:
         """Get from the posting to the form. Returns the page (tab) holding it."""
         dismiss_cookies(page)
         for _ in range(3):  # e.g. "Apply" → "Apply Manually"
-            if len(scan.scan(page)) >= 2:
+            if len(self.scan(page)) >= 2:
                 return page
             nxt = click_apply(ctx, page)
             if nxt is None:
@@ -74,13 +90,15 @@ class Site:
 
 
 CHALLENGE_RE = re.compile(r"verify(ing)? you are (a )?human|performing security verification|just a moment|"
-                          r"checking your browser|are you a robot", re.I)
+                          r"checking your browser|are you a robot|^\s*security check\b", re.I)
 
 
 def is_challenge(page) -> bool:
     """A bot check (Cloudflare, DataDome etc.) is in the way. You solve these; AutoApply never tries to."""
     try:
         if any("captcha-delivery.com" in f.url for f in page.frames):  # DataDome: the page itself is empty
+            return True
+        if page.locator("[data-automation-id=cloudflare_error]").count():  # Workday's: the text is in an iframe
             return True
         return bool(CHALLENGE_RE.search(page.title() + " " + page.inner_text("body")[:3000]))
     except Exception:
@@ -240,8 +258,10 @@ class Jobvite(Site):
         fields[:] = [f for f in fields if f.label or f.kind != "file"]
 
 
-ADAPTERS: dict[str, Site] = {s.name: s for s in (Greenhouse(), Lever(), Ashby(), Workable(), SmartRecruiters(), Jobvite())}
-LABELS = {"workday": "Workday", "icims": "iCIMS", "bamboohr": "BambooHR", "oracle": "Oracle Cloud", "remoteok": "Remote OK",
+from .workday import Workday  # noqa: E402  (needs Site and the helpers above)
+
+ADAPTERS: dict[str, Site] = {s.name: s for s in (Greenhouse(), Lever(), Ashby(), Workable(), SmartRecruiters(), Jobvite(), Workday())}
+LABELS = {"icims": "iCIMS", "bamboohr": "BambooHR", "oracle": "Oracle Cloud", "remoteok": "Remote OK",
           "keryx": "company site", "github": "company site", "web": "company site"}
 
 
