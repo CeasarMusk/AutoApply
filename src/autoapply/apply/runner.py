@@ -5,6 +5,7 @@ Order of answers for each question:
   2. your resume (name, email, phone, links, school…)
   3. AI draft for required open-ended questions
   4. ask you in the terminal, then remember it
+Cover letters are your choice each time: one written for the job, a file of yours, or none.
 Optional questions we have no answer for are left blank. Nothing is ever submitted for you.
 """
 
@@ -17,15 +18,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import questionary
+import typer
 from rich.console import Console
 from rich.markup import escape as esc
+from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
 from .. import config, db, picker
 from ..llm import LLMError
 from ..models import Application, Job, MasterResume
-from . import essay, fill, scan, sites
+from . import cover, essay, fill, scan, sites
 from .answers import ASK_IF_OPTIONAL, SENSITIVE, AnswerStore, ResumeFacts, describe, match_option, normalize, standard_key, to_iso_date
 
 console = Console()
@@ -63,6 +66,7 @@ class Result:
     plans: list[Planned] = field(default_factory=list)
     submitted: bool = False
     url: str = ""
+    cover_letter: Path | None = None
 
 
 TRANSCRIPT_RE = re.compile(r"transcript|academic record|grade report|record of grades", re.I)
@@ -101,6 +105,9 @@ class Applier:
         self.facts = ResumeFacts.from_resume(resume)
         self.llm = llm
         self.drafts: dict[str, str] = {}  # question -> AI draft, so a re-scan doesn't draft it again
+        self.cover_text: str | None = None  # the letter chosen for this application
+        self.cover_file: Path | None = None
+        self.cover_skipped = False  # you said no cover letter; don't ask again on the next page
         self.filled_before: dict[str, object] = {}  # question -> what we filled on an earlier scan
 
     # -- planning ------------------------------------------------------------
@@ -137,6 +144,8 @@ class Applier:
 
     def plan_field(self, f: scan.Field) -> Planned:
         where = f"{f.label} {f.id or ''} {f.name or ''}".lower()
+        if self._is_cover(f):
+            return self._plan_cover(f)
         if f.kind == "file":
             if TRANSCRIPT_RE.search(where):
                 if self.transcript_file:
@@ -163,6 +172,20 @@ class Applier:
             # AI drafts only required essays; optional ones are yours to answer or skip.
             return Planned(f, None, "essay" if f.required else self._unknown(f), note=note)
         return Planned(f, None, self._unknown(f, key), key=key, note=note)
+
+    @staticmethod
+    def _is_cover(f: scan.Field) -> bool:
+        if f.kind == "file":  # "Resume and cover letter" in one upload gets the resume
+            return bool(cover.COVER_RE.search(f"{f.label} {f.id or ''} {f.name or ''}")) \
+                and not re.search(r"resume|\bcv\b", f.label, re.I)
+        return f.kind == "textarea" and bool(cover.COVER_RE.search(f.label)) and len(f.label.split()) <= 9
+
+    def _plan_cover(self, f: scan.Field) -> Planned:
+        value = self.cover_text if f.kind == "textarea" else self.cover_file and str(self.cover_file)
+        if value:
+            return Planned(f, value, "ai" if f.kind == "textarea" else "file", key="cover_letter")
+        source = "skip" if self.cover_skipped and not f.required else self._unknown(f)
+        return Planned(f, None, source, key="cover_letter")
 
     def _unknown(self, f: scan.Field, key: str | None = None) -> str:
         """What to do with a question we have no answer for: ask you, or leave it blank."""
@@ -220,8 +243,80 @@ class Applier:
         ans = ask(questionary.text("Answer (blank to skip):", default=default, multiline=f.kind == "textarea"))
         return ans.strip() if ans and ans.strip() else None
 
+    def ask_cover_letter(self, plans: list[Planned]) -> None:
+        """The form wants a cover letter: write one for this job, take a file of yours, or leave it out."""
+        todo = [p for p in plans if p.key == "cover_letter" and p.source == "ask"]
+        if not todo or not self.interactive:
+            return
+        self._choose_cover(any(p.field.required for p in todo), any(p.field.kind == "file" for p in todo))
+        for p in todo:
+            new = self._plan_cover(p.field)
+            if new.value or not p.field.required:
+                p.value, p.source = new.value, new.source if new.value else "skip"
+
+    def _choose_cover(self, required: bool, upload: bool) -> None:
+        can_write = self.use_ai and self.resume is not None
+        text = cover.saved(self.job, self.resume) if self.resume else None
+        pdf = cover.paths(self.job, self.resume)[0] if text else None
+        console.print(f"\n[bold]{esc(self.job.company)} asks for a cover letter[/bold]"
+                      f"{' [red]*[/red]' if required else ' [dim](optional)[/dim]'}")
+        if text:
+            self._show_cover(text)
+        while True:
+            Choice = questionary.Choice
+            choices = []
+            if text:
+                choices += [Choice("Use this cover letter", value="use"), Choice("Preview the PDF", value="preview"),
+                            Choice("Edit the text", value="edit")]
+            if can_write:
+                choices.append(Choice("Write it again" if text else "Write one tailored to this job", value="write"))
+            if upload:
+                choices.append(Choice("Upload a file of mine", value="file"))
+            choices.append(Choice("No cover letter" if not required else SKIP, value="skip"))
+            pick = ask(questionary.select("Cover letter:", choices=choices))
+            if pick == "use":
+                self.cover_text, self.cover_file = text, pdf
+                return
+            if pick == "preview":
+                console.print(f"[dim]Opening {esc(str(pdf))}[/dim]")
+                typer.launch(str(pdf))
+            elif pick in ("edit", "write"):
+                try:
+                    if pick == "edit":
+                        new = (_pool.submit(typer.edit, text).result() or "").strip()  # None: closed unchanged
+                    else:
+                        with console.status("Writing a cover letter for this job…"):
+                            new = cover.draft(self.job, self.resume, self.llm)
+                    if new:
+                        with console.status("Laying it out…"):  # on the worker thread: it runs its own browser
+                            pdf = _pool.submit(cover.save, new, self.job, self.resume).result()
+                        text = new
+                        self._show_cover(text)
+                except Exception as e:  # an AI, editor or PDF problem mustn't end the application
+                    why = (str(e).splitlines() or [type(e).__name__])[0]
+                    console.print(f"[yellow]Couldn't {pick} the cover letter: {esc(why)}[/yellow]")
+            elif pick == "file":
+                ans = (ask(questionary.path("Cover letter file (blank to go back):")) or "").strip()
+                path = Path(ans).expanduser()
+                if ans and path.is_file():
+                    self.cover_file = path
+                    return
+                if ans:
+                    console.print(f"[yellow]No file at {esc(ans)}.[/yellow]")
+            else:
+                self.cover_skipped = True
+                return
+
+    def _show_cover(self, text: str) -> None:
+        console.print(Panel(Text(text), title="Cover letter", title_align="left"))
+        invented, posting_only = cover.check(cover.body(text), self.resume, self.job)
+        if invented or posting_only:
+            console.print(f"[yellow]Not on your resume, so check what the letter says about them: "
+                          f"{esc(', '.join([*invented, *posting_only]))}[/yellow]")
+
     def ask_unknowns(self, plans: list[Planned]) -> None:
-        todo = [p for p in plans if p.source == "ask"]
+        self.ask_cover_letter(plans)
+        todo = [p for p in plans if p.source == "ask" and p.key != "cover_letter"]
         if not todo or not self.interactive:
             return
         console.print(f"\n[bold cyan]{len(todo)} question{'s' if len(todo) != 1 else ''} I haven't seen before.[/bold cyan] "
@@ -388,6 +483,8 @@ class Applier:
             label, style = self.SOURCE_STYLE.get(p.source, (p.source, ""))
             if p.source == "file" and p.key == "transcript":
                 label = "saved transcript"
+            if p.source == "file" and p.key == "cover_letter":
+                label = "cover letter"
             if p.source in ("ask", "essay") and not p.field.required and not self.ask_optional \
                     and p.key not in ASK_IF_OPTIONAL:
                 continue
@@ -690,6 +787,8 @@ def run(job: Job, resume: MasterResume | None, resume_file: Path, *, headless: b
                 final = captured or (scan.read_values(page) if not page.is_closed() else {})
                 app.learn_from_steps([*steps, (plans, final)])
                 result.submitted = choice == "done"
+                if any(p.key == "cover_letter" and p.filled for p in result.plans):
+                    result.cover_letter = app.cover_file
                 return result
         finally:
             try:
@@ -708,5 +807,6 @@ def record(job: Job, result: Result, resume_file: Path | None) -> None:
             j.status = "applied"
             s.add(j)
         s.add(Application(job_id=job.id, status="applied", resume_path=str(resume_file) if resume_file else None,
+                          cover_letter_path=str(result.cover_letter) if result.cover_letter else None,
                           notes=f"Applied via AutoApply at {result.url}", created_at=now, updated_at=now))
         s.commit()

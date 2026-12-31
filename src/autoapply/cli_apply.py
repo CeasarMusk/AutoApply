@@ -50,7 +50,7 @@ def _resume_file(cfg: config.Config) -> Path:
 
 
 def _tailor_paths(job: Job, master) -> tuple[Path, Path]:
-    folder = config.output_dir() / f"{job.id}-{re.sub(r'[^a-z0-9]+', '-', job.company.lower()).strip('-')}"
+    folder = config.job_dir(job.id, job.company)
     name = re.sub(r"[^A-Za-z0-9]+", "_", master.contact.name or "").strip("_")
     return folder / f"{name + '_' if name else ''}Resume.pdf", folder / "tailored.yaml"
 

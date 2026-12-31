@@ -165,6 +165,12 @@ tightens or drops the lowest-priority lines to fit one page. You then choose: us
 it, tailor again, or upload your original. Each job's PDF is saved in
 `~/.autoapply/out/<id>-<company>/` and reused next time. Turn it off with `set TAILOR false`.
 
+**Cover letters.** When a form asks for one, you choose: have the AI write one tailored to the job, upload
+a file of yours, or leave it out. The draft is shown in the terminal, and you can preview the PDF, edit the
+text in your `$EDITOR`, or have it written again before it's used. Drafts with numbers or names found in
+neither your resume nor the posting are rejected, and things only the posting mentions are pointed out so
+you can check them. It's kept in the job's folder and offered again next time. `--no-ai` turns the AI option off.
+
 Browser sign-ins persist in `~/.autoapply/browser`.
 
 ## Resume commands

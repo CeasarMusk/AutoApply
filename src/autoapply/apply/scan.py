@@ -407,18 +407,22 @@ def load_combobox_options(page, f: Field) -> None:
         pass
 
 
-def _open_options(frame, loc) -> list[str]:
-    """Option texts of the listbox this combobox controls (not some other widget's list)."""
+def open_list(frame, loc):
+    """The options of the list this combobox has open (not some other widget's list), as a locator."""
     lb = loc.get_attribute("aria-controls") or loc.get_attribute("aria-owns")
     if lb:
         opts = frame.locator(f'[id="{lb}"] [role="option"]')
         if opts.count():
-            return [t.strip() for t in opts.all_inner_texts() if t.strip()]
-    # react-select renders the menu next to the input, inside the same control container
-    container = loc.locator("xpath=ancestor::*[.//*[@role='option']][1]")
-    if container.count():
-        return [t.strip() for t in container.first.locator('[role="option"]').all_inner_texts() if t.strip()]
-    return []
+            return opts
+    # react-select renders the menu next to the input, inside the same control container. Only options on
+    # show count: Greenhouse's phone field keeps its closed list of country codes ("Afghanistan+93") in the
+    # page, and "Location (City)", which has no options until you type, was offering those.
+    shown = '[role="option"]:visible'
+    return loc.locator("xpath=ancestor::*").filter(has=frame.locator(shown)).last.locator(shown)
+
+
+def _open_options(frame, loc) -> list[str]:
+    return [t.strip() for t in open_list(frame, loc).all_inner_texts() if t.strip()]
 
 
 # ---------------------------------------------------------------------------

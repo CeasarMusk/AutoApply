@@ -7,6 +7,7 @@ Everything personal (resume, answers, database, generated documents) lives under
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Literal
@@ -39,6 +40,11 @@ def accounts_path() -> Path:
 
 def db_path() -> Path:
     return home() / "autoapply.db"
+
+
+def job_dir(job_id: int | None, company: str) -> Path:
+    """Where a job's tailored documents go."""
+    return output_dir() / f"{job_id}-{re.sub(r'[^a-z0-9]+', '-', company.lower()).strip('-')}"
 
 
 def output_dir() -> Path:

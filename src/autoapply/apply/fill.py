@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 
-from .answers import _canon, match_option, to_iso_date
-from .scan import Field, _open_options, all_options, show_option
+from .answers import _canon, match_option, normalize, similarity, to_iso_date
+from .scan import Field, _open_options, all_options, open_list, show_option
 
 
 class FillError(RuntimeError):
@@ -93,7 +93,9 @@ def fill(page, f: Field, value) -> list[str]:
         elif f.kind == "dateparts":
             _fill_date_parts(frame, f, str(value))
         elif f.kind == "combobox" and not f.options and _is_place(f):
-            _type_place(frame, loc, str(value))  # location search boxes (e.g. Ashby): options appear as you type
+            # location search boxes (e.g. Ashby, Greenhouse): options appear as you type
+            if not _type_place(frame, loc, str(value)):
+                raise FillError(f"no suggestion for '{value}'")
         elif f.kind == "combobox":
             for v in _as_list(value):
                 _combobox_pick(frame, loc, v)
@@ -175,10 +177,7 @@ def _combobox_pick(frame, loc, value: str) -> None:
     if idx is None:
         loc.press("Escape")
         raise FillError(f"no option matching '{value}'")
-    lb = loc.get_attribute("aria-controls") or loc.get_attribute("aria-owns")
-    scope = frame.locator(f'[id="{lb}"]') if lb and frame.locator(f'[id="{lb}"]').count() else \
-        loc.locator("xpath=ancestor::*[.//*[@role='option']][1]").first
-    scope.locator('[role="option"]').nth(idx).click(timeout=5_000)
+    open_list(frame, loc).nth(idx).click(timeout=5_000)
     frame.wait_for_timeout(150)
 
 
@@ -196,12 +195,9 @@ def _listbox_pick(frame, loc, value: str) -> None:
     if idx is None:
         loc.press("Escape")
         raise FillError(f"no option matching '{value}'")
-    lb = loc.get_attribute("aria-controls") or loc.get_attribute("aria-owns")
-    scope = frame.locator(f'[id="{lb}"]') if lb and frame.locator(f'[id="{lb}"]').count() else \
-        loc.locator("xpath=ancestor::*[.//*[@role='option']][1]").first
     show_option(frame, options[idx])
     # by text: _open_options leaves out blank options, so positions can differ
-    scope.locator('[role="option"]').filter(has_text=re.compile(rf"^\s*{re.escape(options[idx])}\s*$")).first.click(timeout=5_000)
+    open_list(frame, loc).filter(has_text=re.compile(rf"^\s*{re.escape(options[idx])}\s*$")).first.click(timeout=5_000)
     frame.wait_for_timeout(150)
 
 
@@ -496,12 +492,15 @@ def _is_place(f: Field) -> bool:
     return any(w in text for w in ("location", "city", "where are you", "based"))
 
 
-SUGGESTIONS = ['.dropdown-results > *', '[role="listbox"] [role="option"]', ".pac-item", '[class*=suggestion]']
+# :visible, since the phone field's closed list of country codes is also a listbox in the page
+SUGGESTIONS = ['.dropdown-results > *:visible', '[role="listbox"] [role="option"]:visible', ".pac-item:visible",
+               '[class*=suggestion]:visible']
 
 
-def _type_place(frame, loc, value: str) -> None:
-    """Location fields often only accept a place picked from their suggestions (e.g. Lever),
-    and only suggest on real keystrokes. Type it, then take the first suggestion if one shows up."""
+def _type_place(frame, loc, value: str) -> bool:
+    """Location fields often only accept a place picked from their suggestions (e.g. Lever), and only
+    suggest on real keystrokes. Type it, then take the suggestion in that city closest to it. False: none was picked (the typed text stays)."""
+    city = normalize(value.split(",")[0])
     loc.click(timeout=5_000)
     loc.fill("")
     loc.press_sequentially(value, delay=35)
@@ -510,12 +509,15 @@ def _type_place(frame, loc, value: str) -> None:
         for sel in SUGGESTIONS:
             sugg = frame.locator(sel)
             try:
-                if sugg.count() and sugg.first.is_visible() and sugg.first.inner_text().strip():
-                    sugg.first.click(timeout=2_000)
-                    return
+                texts = [normalize(t) for t in sugg.all_inner_texts()]
+                hits = [i for i, t in enumerate(texts) if f" {city} " in f" {t} "]
+                if hits:
+                    best = max(hits, key=lambda i: similarity(value, texts[i]))  # the first, if equal
+                    sugg.nth(best).click(timeout=2_000)
+                    return True
             except Exception:
                 continue
-    # no suggestion list: the typed text stays
+    return False
 
 
 BUSY_RE = r"analy[sz]ing|parsing|uploading|processing your resume"
