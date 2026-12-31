@@ -8,9 +8,9 @@ The SimplifyJobs GitHub lists (internships + new grad) have ~8,000 active postin
 |---|---|---|
 | Greenhouse / Lever / Ashby | ~2,000 | Full support |
 | Workday | ~2,300 | Built, not yet verified past sign-in (Phase 4) |
-| iCIMS | ~700 | Best effort: stops at sign-in (Phase 5) |
+| iCIMS | ~700 | Best effort (parked): stops at sign-in (Phase 5) |
 | SmartRecruiters / Workable / Jobvite | ~400 | Workable and Jobvite full; SmartRecruiters blocks the automated browser (Phase 3) |
-| Company career sites, Oracle, Taleo, SuccessFactors, Pinpoint… | ~2,800 | Best effort (Phase 6) |
+| Company career sites, Oracle, Taleo, SuccessFactors, Pinpoint… | ~2,800 | Best effort (parked, Phase 6) |
 
 Rule for every phase: **AutoApply never clicks Submit, Create Account or sign-in, and never touches bot
 checks.** It may click "Apply"-type links to reach a form. Password fields are never read or saved.
@@ -58,7 +58,8 @@ Adapters are in `apply/sites/__init__.py`. Full support needs 3 real runs with n
 
 Built 2026-12-30: `apply/accounts.py`, `apply/sites/workday.py`, `accounts` commands, tests on local pages.
 A real signed-in run (Unisys, 2026-12-30) got through the bot check and reached My Experience. Its markup led to fixes
-for search boxes, skills and the resume upload. Left to do:
+for search boxes, skills and the resume upload. The rest gets confirmed through the user's normal applications, with no
+separate testing push. Left to confirm:
 - Run it again to confirm those fixes, and carry on to Review: Application Questions, Voluntary Disclosures and Self
   Identify are unverified. Then 2 more employers with no failed fields → full support.
 - Cloudflare blocks invisible (dry-run) browsers, so test with a visible one.
@@ -83,14 +84,22 @@ Every company's Workday site uses the same `data-automation-id` markup, so one a
 - EEO and sponsorship questions follow `answers.SENSITIVE`: saved answers or ask the user, never guess.
 - Needs the user present for real-site testing.
 
-## Phase 5: iCIMS
+## Phase 5: iCIMS: parked (2026-12-31)
+
+Parked with Phase 6: the user decided current coverage is good enough. Oracle (455 postings) and iCIMS (287) would add
+only ~8% of the 9,278 cached list postings, and those jobs still show in search with best-effort filling.
+Notes in case it's revived:
 
 - The form lives in a cross-origin iframe (`icims_content_iframe`), so open the iframe's `src`
   (`?in_iframe=1`) directly.
 - Sign-in and account handling reuse `accounts.py` from Phase 4. Multi-step handling comes from Phase 2.
 - The layout differs by company: dry-run ~5 and fix the common failures. Needs the user present.
 
-## Phase 6: Long tail (company sites, Oracle, Taleo, SuccessFactors, Pinpoint…)
+## Phase 6: Long tail (company sites, Oracle, Taleo, SuccessFactors, Pinpoint…): parked (2026-12-31)
+
+Parked for the same reason as Phase 5. Hosts with 100+ postings, counted by domain from the cached lists: Oracle 455,
+TikTok 355, Eightfold 190, ByteDance 173, UKG 154, Amazon 138, ADP 133, JazzHR 115, Meta 109. Taleo, SuccessFactors
+and Pinpoint are below the top 40 domains. Notes in case it's revived:
 
 - These stay on the generic adapter. Add a dedicated adapter only when a host reaches ~100 postings in
   the lists (re-count hosts periodically).
