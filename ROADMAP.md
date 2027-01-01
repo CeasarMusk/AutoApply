@@ -109,6 +109,45 @@ and Pinpoint are below the top 40 domains. Notes in case it's revived:
 - Known limits: hard CAPTCHAs, SSO-only portals, and applications by email or PDF won't autofill. Those
   jobs open for the user to apply manually.
 
+## Phase 7: More jobs, for any profession and level: planned, after the program mostly works
+
+Start this once the current flow is mostly working (Phase 4's Workday runs confirmed). Goal: search is useful to
+anyone, not mainly tech students. Today ~780 boards are read in full, mostly tech, and the search menu only covers
+software, data, IT and product/design. Keryx knows 3,979 boards, but only its internship/new-grad rows are used.
+
+Measured 2026-12-31 (US postings, matched on title words, any level; samples are the unread boards that answered):
+
+| | US total | Healthcare | Sales | Accounting/finance | Trades/ops | Teaching | Retail/food |
+|---|---|---|---|---|---|---|---|
+| Have now | 44,467 | 139 | 2,247 | 1,991 | 1,519 | 61 | 22 |
+| Sample: 108 Greenhouse/Ashby/Lever/Workable/BambooHR (1,307 unread) | 2,569 | 13 | 171 | 135 | 115 | 8 | 1 |
+| Sample: 8 Oracle (289 unread)* | 650 | 105 | 30 | 41 | 23 | 9 | 16 |
+| Sample: 10 SmartRecruiters (177 unread)* | 255 | 12 | 95 | 18 | 4 | 0 | 5 |
+| Sample: 6 Workday (1,632 unread)* | 43 | 14 | 1 | 1 | 0 | 1 | 0 |
+
+\* Asked only for "nurse" and "accountant", so other columns are undercounted. Scaled up, the first group is roughly
+36,000 more US postings. Samples are small: treat these as orders of magnitude.
+
+1. **Read the rest of Keryx's boards.**
+   - Cache them for 24h, and don't let `--fresh` bypass that. Remember 404s as missing, never as an empty listing
+     (that would hide feed jobs). Keep all requests in `base.request`.
+   - Cap Workday at ~60 uncached boards per search and stop when rate-limited; coverage grows over repeated searches.
+   - Skip these boards for the Internship level (Keryx already lists those). Add settings to turn this off or tune it.
+   - Cost: at least 3 minutes for the first search of the day (0.35s between requests to one site).
+2. **Better keywords on search-only sites.** Workday, Oracle and SmartRecruiters use only the first 3 keywords
+   (`MAX_TERMS`), often all from one specialty. Take one per specialty in turn.
+3. **Other professions in the menu.** Add healthcare, finance, sales & customer service, marketing, HR & admin,
+   mechanical/electrical/civil engineering, trades & logistics, education, legal, and retail & hospitality to
+   `presets.FIELDS` (the AI profile uses it too). Remove the software fallback (`or ["swe"]`) in `jobs/profile.py` and
+   `cli_jobs.py`; use the resume's own titles, and never search with an empty keyword list.
+4. **Optional sources needing a free key:** USAJobs (federal) and Adzuna (broad aggregator).
+
+Tested and left out: amazon.jobs (its 24 matching software internships were already listed); Remotive, Himalayas, Jobicy
+and Arbeitnow (little new for the US, tested with tech titles only); The Muse (API address returned a 404).
+
+More search coverage also means more jobs on sites with best-effort filling: Oracle (Phase 6) and SmartRecruiters (Phase 3).
+Reconsider parking Oracle when this starts.
+
 ---
 
 ## Testing each phase
